@@ -65,7 +65,7 @@ export function createCihazEditor({ getYataklar }) {
 
   root.innerHTML = `
     <!-- Sol: düzenleme formu -->
-    <section class="card cz-side cz-card">
+    <section class="card cz-side cz-card" data-fill="1400">
       <div class="card-h" id="czFormTitle">Cihaz</div>
       <div class="card-b cz-body">
         <p class="sm muted" id="czHint" style="margin:0">Düzenlemek için ortadaki tablodan bir cihaz seçin ya da "Yeni cihaz"a basın.</p>
@@ -93,7 +93,7 @@ export function createCihazEditor({ getYataklar }) {
     </section>
 
     <!-- Orta: tablo -->
-    <section class="card cz-card">
+    <section class="card cz-card" data-fill="1400">
       <div class="card-h row" style="justify-content:space-between">
         <span>Cihaz tablosu</span>
         <span class="row tight" style="text-transform:none;letter-spacing:0;font-weight:500">
@@ -112,7 +112,7 @@ export function createCihazEditor({ getYataklar }) {
     </section>
 
     <!-- Sağ: toplu ekle -->
-    <section class="card cz-side cz-card cz-bulk">
+    <section class="card cz-side cz-card cz-bulk" data-fill="1400">
       <div class="card-h">Toplu ekle</div>
       <div class="card-b cz-body">
         <div class="cz-scroll">

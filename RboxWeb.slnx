@@ -1,0 +1,42 @@
+<Solution>
+  <Folder Name="/Belgeler/">
+    <File Path="CHANGELOG.md" />
+    <File Path="README.md" />
+  </Folder>
+  <Folder Name="/site/">
+    <File Path="site/index.html" />
+  </Folder>
+  <Folder Name="/site/css/">
+    <File Path="site/css/app.css" />
+  </Folder>
+  <Folder Name="/site/js/">
+    <File Path="site/js/api.js" />
+    <File Path="site/js/app.js" />
+    <File Path="site/js/config.js" />
+    <File Path="site/js/control.js" />
+    <File Path="site/js/files.js" />
+    <File Path="site/js/hl7.js" />
+    <File Path="site/js/hl7core.js" />
+    <File Path="site/js/hl7profiles.js" />
+    <File Path="site/js/ping.js" />
+    <File Path="site/js/port.js" />
+    <File Path="site/js/tcp.js" />
+    <File Path="site/js/tty.js" />
+    <File Path="site/js/ttyfiles.js" />
+    <File Path="site/js/update.js" />
+    <File Path="site/js/util.js" />
+    <File Path="site/js/version.js" />
+    <File Path="site/js/ybdb.js" />
+    <File Path="site/js/ybdbcihaz.js" />
+  </Folder>
+  <Folder Name="/tools/">
+    <File Path="tools/install-desktop.ps1" />
+    <File Path="tools/publish-agent.ps1" />
+    <File Path="tools/publish-desktop.ps1" />
+    <File Path="tools/publish-updatefiles.ps1" />
+    <File Path="tools/release.ps1" />
+    <File Path="tools/set-password.ps1" />
+    <File Path="tools/start-agent.ps1" />
+  </Folder>
+  <Project Path="agent/RboxAgent.csproj" />
+</Solution>

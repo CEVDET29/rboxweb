@@ -98,6 +98,7 @@ namespace RboxAgent.Modules.Tcp
             // Bölünmüş çok baytlı UTF-8 karakterleri parçalar arasında doğru birleşsin diye bağlantı başına bir çözücü
             var decoder = new UTF8Encoding(false, false).GetDecoder();
             var json = new JsonAssembler();
+            var splitter = new Hl7Splitter();
             var buf = new byte[BufferSize];
             var chars = new char[BufferSize + 8];
             Peer? peer = null;
@@ -114,7 +115,12 @@ namespace RboxAgent.Modules.Tcp
                     Interlocked.Add(ref _bytes, n);
                     int cn = decoder.GetChars(buf, 0, n, chars, 0, flush: false);
                     var found = json.Push(chars, cn);
-                    Emit(TcpLineKind.Data, remote, Printable(chars, cn), HexDump(buf, n), n, found);
+                    if (!splitter.Detect(chars, cn))
+                    {
+                        Emit(TcpLineKind.Data, remote, Printable(chars, cn), HexDump(buf, n), n, found);
+                        continue;
+                    }
+                    EmitPieces(splitter.Push(chars, cn, found, flush: false));
                 }
             }
             catch (OperationCanceledException) { reason = "Durduruldu"; }
@@ -128,7 +134,79 @@ namespace RboxAgent.Modules.Tcp
             {
                 if (peer != null) _peers.TryRemove(new KeyValuePair<string, Peer>(remote, peer));
             }
+            // Bağlantı kapanırken tamponda kalan (yarım) HL7 mesajı da görünsün
+            if (splitter.Active) EmitPieces(splitter.Push(chars, 0, null, flush: true));
             return (reason, got, json.Flush());
+
+            void EmitPieces(List<(string Text, List<TcpJson>? Json)> pieces)
+            {
+                foreach (var (text, js) in pieces)
+                {
+                    var bytes = Encoding.UTF8.GetBytes(text);
+                    Emit(TcpLineKind.Data, remote, Printable(text.ToCharArray(), text.Length), HexDump(bytes, bytes.Length), bytes.Length, js);
+                }
+            }
+        }
+
+        /// <summary>
+        /// HL7 akışını mesaj sınırlarında böler: TCP bir mesajı birkaç pakete bölse de ekranda her mesaj tek başlıkla
+        /// (tek zaman damgası, mesajın tamamlandığı an) görünür. Sınırlar: &lt;FS&gt; (MLLP sonu, ardındaki CR ile) ve
+        /// satır başında yeni bir "MSH|" (çerçevesiz HL7; önündeki &lt;VT&gt; yeni mesaja kalır).
+        /// </summary>
+        private sealed class Hl7Splitter
+        {
+            private readonly StringBuilder _pend = new();
+            private List<TcpJson>? _json;
+
+            /// <summary>Bağlantıda HL7 görüldü mü (&lt;VT&gt; ya da "MSH|"); görülmediyse parçalar eskisi gibi hemen gösterilir.</summary>
+            public bool Active { get; private set; }
+
+            public bool Detect(char[] c, int n)
+            {
+                for (int i = 0; !Active && i < n; i++)
+                    if (c[i] == '\x0B' || (c[i] == 'M' && i + 3 < n && c[i + 1] == 'S' && c[i + 2] == 'H' && c[i + 3] == '|'))
+                        Active = true;
+                return Active;
+            }
+
+            public List<(string Text, List<TcpJson>? Json)> Push(char[] c, int n, List<TcpJson>? found, bool flush)
+            {
+                _pend.Append(c, 0, n);
+                if (found != null) (_json ??= new()).AddRange(found);
+                var res = new List<(string, List<TcpJson>?)>();
+                string s = _pend.ToString();
+                int start = 0;
+                for (int i = 0; i < s.Length; i++)
+                {
+                    char ch = s[i];
+                    if (ch == '\x1C')
+                    {
+                        int end = i + 1;
+                        if (end < s.Length && s[end] == '\r') end++;
+                        Add(s[start..end]);
+                        start = end;
+                        i = end - 1;
+                    }
+                    else if (ch == 'M' && i > start && (s[i - 1] is '\r' or '\n' or '\x0B')
+                             && string.CompareOrdinal(s, i, "MSH|", 0, 4) == 0)
+                    {
+                        int cut = s[i - 1] == '\x0B' ? i - 1 : i;
+                        if (cut > start) { Add(s[start..cut]); start = cut; }
+                    }
+                }
+                if (flush || s.Length - start > JsonAssembler.MaxLength) { Add(s[start..]); start = s.Length; }
+                _pend.Remove(0, start);
+                return res;
+
+                void Add(string piece)
+                {
+                    // <FS> sonrası CR sonraki pakete düştüyse yeni mesajın başında boş satır bırakmasın
+                    piece = piece.TrimStart('\r', '\n');
+                    if (piece.Length == 0) return;
+                    res.Add((piece, _json));
+                    _json = null;
+                }
+            }
         }
 
         // ── Biçimlendirme ────────────────────────────────────────────────────

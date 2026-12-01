@@ -42,6 +42,8 @@ const hhmmss = () => new Date().toLocaleTimeString("tr-TR");
 
 const panels = new Map();                 // ip → panel
 let zTop = 900;
+/** Yüzen panellerin (TTY, USB) ortak üst sırası: tıklanan panel öne gelir. */
+export const nextZ = () => ++zTop;
 
 /** Cihazın TTY panelini açar (açıksa öne getirir). name: başlıkta görünen ad. */
 export function openTty(ip, name) {

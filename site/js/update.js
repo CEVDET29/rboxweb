@@ -100,6 +100,9 @@ export function createUpdate(ctx) {
   const single = { doYatak: false, yatakId: 0, doServer: false, doEth0: false, doWlan0: false };
 
   const isBusy = () => running !== null;
+  /** wlan0 / eth0 düğmesi: arayüz simgesi + köşede küçük kopyala / temizle işareti (yazısız; adı ipucunda). */
+  const netBtn = (id, icon, mark, tip) =>
+    `<button class="btn icon" id="${id}" title="${tip}" aria-label="${tip.split(" · ")[0]}"><span class="icombo">${ICONS[icon]}<i>${ICONS[mark]}</i></span></button>`;
   /** "Yalnız hatalıları işaretle" ölçütü (WPF UpdateTarget.HasError): DURUM hata ya da VERSİYON hata / SSH'ye ulaşılamadı. */
   const hasError = (r) => r.statusSev === "error" || r.versionSev === "error" || /^(Hata|SSH yok|SSH bağlanamadı)/.test(r.version || "");
 
@@ -135,7 +138,8 @@ ${install} kurulumu da seçiliyse önce kurulur, sonra bu işlem yapılır.
           <div class="card-h row" style="justify-content:space-between">CİHAZ LİSTESİ <span class="sm muted" style="text-transform:none;letter-spacing:0;font-weight:500" id="uSummary">Liste boş</span></div>
           <div class="card-b" style="padding-bottom:8px">
             <div class="row tight" style="justify-content:flex-end">
-              <label class="chk" style="margin-right:auto" title="wlan0 ya da eth0 hücresine IP girince alttaki satırlar sıradaki IP'lerle dolar (.0 ve .255 atlanır).&#10;Elle girilmiş değerlere dokunulmaz; sıra orada durur. Otomatik doldurulan değerler soluk gösterilir."><input type="checkbox" id="uSeqFill"> IP'leri sıralı doldur</label>
+              <label class="chk" title="wlan0 ya da eth0 hücresine IP girince alttaki satırlar sıradaki IP'lerle dolar (.0 ve .255 atlanır).&#10;Elle girilmiş değerlere dokunulmaz; sıra orada durur. Otomatik doldurulan değerler soluk gösterilir."><input type="checkbox" id="uSeqFill"> IP'leri sıralı doldur</label>
+              <span class="btn-group" role="group" aria-label="wlan0 / eth0" style="margin:0 auto 0 10px">${netBtn("uCpWlan", "wifi", "copy", "IP'leri wlan0'a kopyala · IP sütunundaki adresler wlan0 sütununa yazılır (işaretli satırlar; işaretli yoksa tümü, mevcut değerlerin üzerine)")}<span class="sep"></span>${netBtn("uCpEth", "ethernet", "copy", "IP'leri eth0'a kopyala · IP sütunundaki adresler eth0 sütununa yazılır (işaretli satırlar; işaretli yoksa tümü, mevcut değerlerin üzerine)")}<span class="sep"></span>${netBtn("uClrWlan", "wifi", "xmark", "wlan0 sütununu temizle (işaretli satırlar; işaretli yoksa tümü)")}<span class="sep"></span>${netBtn("uClrEth", "ethernet", "xmark", "eth0 sütununu temizle (işaretli satırlar; işaretli yoksa tümü)")}</span>
               <input type="text" id="uNewIp" class="mono-input" placeholder="IP adresi" style="width:150px" autocomplete="off">
               <button class="btn ib" id="uAdd" title="Ekle · IP'yi listeye ekle">${ICONS.plus}</button>
               <button class="btn icon" id="uDelete" title="Seçili satırları sil (Delete)">${ICONS.trash}</button>
@@ -157,12 +161,12 @@ ${install} kurulumu da seçiliyse önce kurulur, sonra bu işlem yapılır.
         <section class="card">
           <div class="card-h row" style="justify-content:space-between">GÜNLÜK
             <span class="row tight" style="text-transform:none;letter-spacing:0"><button class="link" id="uReport" title="updateFiles\\Güncelleme Raporu.txt (sunucuda açılır)">Raporu aç</button><button class="link" id="uClearLog">Temizle</button></span></div>
-          <div class="card-b"><div class="logbox" id="uLog"></div></div>
+          <div class="card-b"><div class="logbox" id="uLog" data-fill></div></div>
         </section>
       </div>
 
       <div class="stack" style="min-width:0">
-        <div class="opts-scroll">
+        <div class="opts-scroll" data-fill>
           <section class="card" id="uSession">
             <div class="card-h row" style="justify-content:space-between">OTURUM
               <button class="link" id="uFolder" title="updateFiles klasörünü sunucuda aç" style="text-transform:none;letter-spacing:0">updateFiles</button></div>
@@ -300,7 +304,7 @@ ${install} kurulumu da seçiliyse önce kurulur, sonra bu işlem yapılır.
 
       <section class="card">
         <div class="card-h row" style="justify-content:space-between">İŞLEM GÜNLÜĞÜ <button class="link" id="sClear" style="text-transform:none;letter-spacing:0">Temizle</button></div>
-        <div class="card-b"><div class="logbox" id="sLog" style="height:420px"></div></div>
+        <div class="card-b"><div class="logbox" id="sLog" style="height:420px" data-fill></div></div>
       </section>
     </div>`;
 
@@ -520,6 +524,22 @@ ${install} kurulumu da seçiliyse önce kurulur, sonra bu işlem yapılır.
     $(`tr[data-id="${r.id}"]`, el.body)?.scrollIntoView({ block: "nearest" });
   }
 
+  /** Ping Kontrol'ün sorunlu cihazları: yalnızca bunlar işaretlenir, odaları açılır (WPF FocusTargets). */
+  function focusTargets(ips) {
+    const set = new Set(ips);
+    const found = rows.filter((r) => set.has(r.ip));
+    const missing = ips.filter((ip) => !rowByIp(ip));
+    if (isBusy()) { log("İşlem sürerken işaretler değiştirilemez.", "warn"); return; }
+    setTab("batch");
+    rows.forEach((x) => { x.checked = set.has(x.ip); });
+    found.forEach((r) => { rooms[r.room].collapsed = false; });
+    selected = new Set(found.map((r) => r.id));
+    log(`Ping Kontrol'den ${found.length} sorunlu cihaz işaretlendi.` + (missing.length ? ` Listede olmayan ${missing.length} IP: ${missing.join(", ")}` : ""),
+      found.length ? "info" : "warn");
+    render();
+    if (found[0]) $(`tr[data-id="${found[0].id}"]`, el.body)?.scrollIntoView({ block: "nearest" });
+  }
+
   function addIp() {
     const ip = el.newIp.value.trim();
     if (!isIpv4(ip)) return log("Geçerli bir IP girin.", "error");
@@ -552,6 +572,22 @@ ${install} kurulumu da seçiliyse önce kurulur, sonra bu işlem yapılır.
     rooms.forEach((r) => { r.collapsed = anyOpen; });
     render();
   });
+  // wlan0 / eth0 toplu: IP'yi kopyala ya da temizle (WPF UpdateViewModel.SetNetColumn). Değer elle girilmiş sayılır.
+  function setNetColumn(col, copy) {
+    if (isBusy()) return log("İşlem sürerken değiştirilemez.", "warn");
+    let target = rows.filter((r) => r.checked);
+    const all = target.length === 0;
+    if (all) target = rows;
+    if (target.length === 0) return log("Listede satır yok.", "warn");
+    for (const r of target) { r[col] = copy ? r.ip : ""; r[col + "Auto"] = false; }
+    render();
+    const scope = all ? `tüm satırlar (${target.length})` : `${target.length} işaretli satır`;
+    log(copy ? `IP'ler ${col} sütununa kopyalandı · ${scope}.` : `${col} sütunu temizlendi · ${scope}.`);
+  }
+  q("uCpWlan").addEventListener("click", () => setNetColumn("wlan0", true));
+  q("uCpEth").addEventListener("click", () => setNetColumn("eth0", true));
+  q("uClrWlan").addEventListener("click", () => setNetColumn("wlan0", false));
+  q("uClrEth").addEventListener("click", () => setNetColumn("eth0", false));
   q("uCheckAll").addEventListener("click", () => { if (!isBusy()) { rows.forEach((r) => (r.checked = true)); render(); } });
   q("uUncheckAll").addEventListener("click", () => { if (!isBusy()) { rows.forEach((r) => (r.checked = false)); render(); } });
   q("uCheckFailed").addEventListener("click", () => { if (!isBusy()) { rows.forEach((r) => (r.checked = hasError(r))); render(); } });
@@ -576,6 +612,7 @@ ${install} kurulumu da seçiliyse önce kurulur, sonra bu işlem yapılır.
     el.head.innerHTML = `<th style="cursor:default"><input type="checkbox" id="uAllBox" ${allState ? "checked" : ""} ${isBusy() ? "disabled" : ""} title="Tümünü işaretle / kaldır"></th>` +
       COLUMNS.map((c) => `<th data-k="${c.key}">${c.label}${sort.key === c.key ? `<span class="arr">${sort.dir > 0 ? "▲" : "▼"}</span>` : ""}</th>`).join("");
     const allBox = $("#uAllBox", el.head); if (allBox) allBox.indeterminate = allState === null;
+    for (const id of ["uCpWlan", "uCpEth", "uClrWlan", "uClrEth"]) q(id).disabled = isBusy();
     q("uCheckAll").disabled = isBusy() || rows.length === 0 || checked === rows.length;
     q("uUncheckAll").disabled = isBusy() || checked === 0;
     q("uCheckFailed").disabled = isBusy() || !rows.some(hasError);
@@ -1039,5 +1076,6 @@ ${install} kurulumu da seçiliyse önce kurulur, sonra bu işlem yapılır.
     isBusy,
     setDevices,
     focusTarget,
+    focusTargets,
   };
 }

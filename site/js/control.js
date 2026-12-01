@@ -4,6 +4,7 @@
 import { api, stream } from "./api.js";
 import { $, $$, esc, toast, unitColor, ipFilter, ICONS, storeGet, storeSet, copyText } from "./util.js";
 import { openTty } from "./tty.js";
+import { openUsb } from "./usb.js";
 
 const DASH = "—";
 
@@ -56,8 +57,94 @@ function usbPort(key, value) {
   const vendor = !full ? (mfr || vidPid) : !mfr ? full : related ? (mfr.length >= full.length ? mfr : full) : `${mfr} (${full})`;
   return {
     name: /^tty/i.test(device) ? device.slice(3).toUpperCase() : device,          // ttyUSB0 → USB0, ttyACM0 → ACM0
-    vendor, product, tip: `/dev/${device} · USB ${busPort} · ${vidPid}`,
+    vendor, product, busPort, tip: `/dev/${device} · USB ${busPort} · ${vidPid}`,
   };
+}
+
+// ── USB ortak kuralları (WPF UsbInfo ile aynı): kart içi / harici, adsız aygıtın türü ──
+export const BOARD_CHIPS = {
+  "0424:9514": "SMSC LAN9514 hub", "0424:9512": "SMSC LAN9512 hub", "0424:EC00": "SMSC LAN9514 Ethernet",
+  "0424:2514": "Microchip LAN7515 hub", "0424:7800": "Microchip LAN7515 Ethernet", "2109:3431": "VIA VL805 hub",
+};
+export function usbClassify(name, vidPid, removable) {
+  if (name.startsWith("usb")) return { internal: true, reason: "kök hub (USB denetleyicisi)" };
+  const chip = BOARD_CHIPS[String(vidPid).toUpperCase()];
+  if (chip) return { internal: true, reason: chip };
+  if (String(removable ?? "").trim() === "fixed") return { internal: true, reason: "hub bu portu çıkarılamaz olarak bildiriyor" };
+  return { internal: false, reason: "" };
+}
+const USB_CLASS = {
+  "01": "ses aygıtı", "02": "CDC (modem / seri)", "03": "HID (klavye / fare / barkod okuyucu)", "06": "görüntü (kamera / tarayıcı)",
+  "07": "yazıcı", "08": "USB bellek / disk", "0a": "CDC veri", "0b": "akıllı kart okuyucu", "0e": "kamera (video)",
+  "e0": "kablosuz / Bluetooth", "ef": "çok işlevli aygıt", "fe": "uygulamaya özel", "ff": "üreticiye özel",
+};
+export function usbTypeName(cls, driver) {
+  const c = String(cls || "").trim().toLowerCase();
+  const kind = c === "" ? "" : USB_CLASS[c] ?? `sınıf ${c}`;
+  driver = String(driver || "").trim();
+  if (!kind) return driver ? `sürücü: ${driver}` : "";
+  return driver ? `${kind} · ${driver}` : `${kind} · sürücü yok`;
+}
+export function usbTitle(vendor, product, vidPid, type) {
+  vendor = String(vendor || "").trim(); product = String(product || "").trim();
+  return vendor && product ? `${vendor} · ${product}` : vendor || product || BOARD_CHIPS[String(vidPid).toUpperCase()] || type || "(adsız)";
+}
+
+/** "1-1-port2" → "1-1 port 2". */
+const portLabel = (p) => { const i = p.lastIndexOf("-port"); return i > 0 ? `${p.slice(0, i)} port ${p.slice(i + 5)}` : p; };
+/** "OC=<önce>|<0,5 sn sonra>", her biri "1-1-port2:636 …" (WPF ParseOverCurrent). */
+function parseOverCurrent(raw) {
+  const parse = (x) => {
+    const m = {};
+    for (const it of String(x || "").split(" ").filter(Boolean)) {
+      const c = it.lastIndexOf(":"); const n = parseInt(it.slice(c + 1), 10);
+      if (c > 0 && n > 0) m[it.slice(0, c)] = n;
+    }
+    return m;
+  };
+  const parts = String(raw || "").split("|");
+  return { before: parse(parts[0]), after: parse(parts[1]) };
+}
+
+const THROTTLE_BITS = [
+  [0, "düşük voltaj", "Düşük voltaj (güç kaynağı ya da kablosu yetersiz)"],
+  [1, "frekans sınırı", "İşlemci frekansı sınırlandı"],
+  [2, "hız düşürüldü", "İşlemci hızı düşürüldü (throttling)"],
+  [3, "ısı sınırı", "Yumuşak sıcaklık sınırı (varsayılan ~60 °C)"],
+];
+/** "THR=0x80000" (vcgencmd get_throttled): bit 0-3 şu an, 16-19 açılıştan beri. 0x0 / okunamadıysa null (WPF ApplyThrottled). */
+function parseThrottled(raw) {
+  raw = String(raw || "").trim();
+  const f = /^0x[0-9a-f]+$/i.test(raw) ? parseInt(raw.slice(2), 16) : 0;
+  if (!f) return null;
+  const now = THROTTLE_BITS.filter(([b]) => f & (1 << b)), past = THROTTLE_BITS.filter(([b]) => f & (1 << (b + 16)));
+  const text = now.length ? now.map((b) => b[1]).join(" · ") : past.length ? past.map((b) => b[1]).join(" · ") + " (geçmiş)" : raw;
+  const tip = [`Güç / sıcaklık durumu (vcgencmd get_throttled = ${raw})`, now.length ? "Şu an:" : "Şu an: sorun yok", ...now.map((b) => "   " + b[2])];
+  if (past.length) tip.push("Açılıştan beri olmuş:", ...past.map((b) => "   " + b[2]));
+  if ([...now, ...past].some((b) => b[0] === 0)) tip.push("Düşük voltaj USB aygıtlarını ve SD kartı da etkiler: güç kaynağını ve kabloyu kontrol edin.");
+  return { text, sev: now.length ? "error" : "warn", tip: tip.join("\n") };
+}
+
+/** IP'nin kaynağı: DHCP / statik / uyarı (WPF NetIface.ApplyIpSource). */
+function ipSource(name, addr, dyn, staticAddr) {
+  const dynamic = String(dyn || "").split(" ").includes("dynamic");
+  let lease = "";
+  const m = /valid_lft (\d+)sec/.exec(dyn || "");
+  if (m) {
+    const sec = +m[1], h = Math.floor(sec / 3600), mi = Math.floor((sec % 3600) / 60), se = sec % 60;
+    lease = h >= 1 ? `${h} sa ${mi} dk` : `${mi} dk ${se} sn`;
+  }
+  const ip = (x) => x.split("/")[0].trim();
+  if (staticAddr) {
+    if (addr && (dynamic || ip(addr) !== ip(staticAddr)))
+      return { ipSource: dynamic ? "DHCP" : "statik", ipSourceWarn: true,
+        ipSourceTip: `dhcpcd.conf'ta statik IP tanımlı (${staticAddr}) ama arayüz ` + (dynamic ? `DHCP'den ${ip(addr)} almış` : `${ip(addr)} adresini taşıyor`)
+          + ".\nTanım uygulanmamış: dhcpcd yeniden başlatılmamış ya da blok hatalı olabilir." };
+    return { ipSource: "statik", ipSourceTip: `/etc/dhcpcd.conf: interface ${name} · static ip_address=${staticAddr}` + (addr ? "" : "\nArayüzde şu an adres yok (kablo / bağlantı yok).") };
+  }
+  if (dynamic) return { ipSource: "DHCP", ipSourceTip: "Adres DHCP sunucusundan alındı" + (lease ? `\nKiranın kalan süresi: ${lease}` : "") };
+  if (addr) return { ipSource: "statik", ipSourceTip: "Adresin kira süresi yok (DHCP değil) ama dhcpcd.conf'ta da tanımlı değil:\nbaşka yerde tanımlanmış olabilir (NetworkManager, /etc/network/interfaces)." };
+  return {};
 }
 
 /** EDID'den monitör adı (tanımlayıcı 0xFC); yoksa üç harfli üretici kodu (ör. "DEL"). WPF ControlDevice.EdidName. */
@@ -335,6 +422,12 @@ function parseStats(values, d) {
 
   // Ağ
   const defIf = g("DEFIF") ?? "";
+  // eth0 kablo durumu (WPF NetIface.ApplyLink ile aynı): carrier "1" sinyal var, "0" yok, arayüz kapalıysa okunamaz ("")
+  const linkWarn = (carrier, addr, isUp) =>
+    carrier === "0" ? { linkWarn: "kablo takılı değil", linkTip: "Ethernet kablosu bağlı değil (bağlantı sinyali yok)." }
+    : carrier === "1" ? (addr ? {} : { linkWarn: "IP yok", linkTip: "Kablo takılı ama arayüz adres almamış (DHCP sunucusu yok ya da statik tanım uygulanmamış)." })
+    : !isUp ? { linkWarn: "bağlı değil", linkTip: "Bağlantı sinyali okunamadı: arayüz kapalı (ip link down) ya da kablo takılı değil." }
+    : {};
   const excelKey = macKey(d.excelMac);
   let anyMatch = false;
   s.ifaces = [];
@@ -347,6 +440,8 @@ function parseStats(values, d) {
       isUp: lower(g(n + "_UP")) === "up", isVia: !!addr && addr.split("/")[0] === d.ip, isInternet: defIf === n,
       macMatches: !!excelKey && macKey(mac) === excelKey,
     };
+    Object.assign(nic, ipSource(n, addr, g(n + "_DYN") ?? "", (g(n + "_STATIC") ?? "").trim()));
+    if (n === "eth0") Object.assign(nic, linkWarn((g(n + "_CARRIER") ?? "").trim(), addr, nic.isUp));
     anyMatch ||= nic.macMatches;
     s.ifaces.push(nic);
   }
@@ -371,11 +466,38 @@ function parseStats(values, d) {
     .filter(([k]) => /^usb_/i.test(k))
     .sort((a, b) => a[0].length - b[0].length || a[0].localeCompare(b[0]))
     .map(([k, v]) => usbPort(k, v));
-  s.t.usb = {
-    state: s.usb.length ? "ok" : "off", sub: s.usb.length ? String(s.usb.length) : "yok",
-    tip: s.usb.length ? "USB seri aygıtlar\n" + s.usb.map((u) => `${u.name} · ${u.vendor}${u.product ? " · " + u.product : ""}\n    ${u.tip}`).join("\n")
-      : "Takılı USB seri aygıt yok",
-  };
+  // Seri port açmayan harici aygıtlar (UDEV_1-1.1.3=vid:pid|üretici|ürün|removable|sınıf|sürücü); kart içi çipler sayılmaz
+  const serialBus = new Set(s.usb.map((u) => u.busPort).filter(Boolean));
+  const others = [];
+  for (const [k, v] of Object.entries(values).filter(([k]) => k.startsWith("UDEV_")).sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+    const bus = k.slice(5), p = v.split("|");
+    if (p.length < 4 || serialBus.has(bus)) continue;
+    const vidPid = p[0].toUpperCase();
+    if (usbClassify(bus, vidPid, p[3]).internal) continue;
+    const type = usbTypeName(p[4] ?? "", p[5] ?? ""), title = usbTitle(p[1], p[2], vidPid, type);
+    others.push(`${title}\n   USB ${bus} · ${vidPid}` + (type && type !== title ? ` · ${type}` : ""));
+  }
+  const count = serialBus.size + others.length;
+  const sections = [];
+  if (s.usb.length) sections.push("USB seri aygıtlar\n" + s.usb.map((u) => `${u.name} · ${u.vendor}${u.product ? " · " + u.product : ""}\n   ${u.tip}`).join("\n"));
+  if (others.length) sections.push("Diğer USB aygıtları\n" + others.join("\n"));
+  let tip = sections.length ? sections.join("\n\n") : "Takılı harici USB aygıt yok";
+  s.t.usb = { state: count ? "ok" : "off", sub: count ? String(count) : "yok" };
+  // Aşırı akım: sayaç 0,5 sn içinde arttıysa sürüyor (kırmızı), yalnız açılıştan beri olduysa sarı
+  const oc = parseOverCurrent(g("OC"));
+  const ocKeys = Object.keys(oc.after).sort();
+  s.usbOverCurrent = ocKeys.length > 0;
+  if (ocKeys.length) {
+    const ongoing = ocKeys.some((k) => oc.after[k] > (oc.before[k] ?? 0));
+    s.t.usb = { state: ongoing ? "error" : "warn", sub: "aşırı akım" };
+    tip = (ongoing ? "USB AŞIRI AKIM · SÜRÜYOR (sayaçlar 0,5 sn içinde arttı)" : "USB aşırı akım · açılıştan beri oldu, şu an artmıyor") + "\n"
+      + ocKeys.map((k) => { const dd = oc.after[k] - (oc.before[k] ?? 0); return `   ${portLabel(k)}: ${oc.after[k]} kez` + (dd > 0 ? ` (+${dd})` : ""); }).join("\n")
+      + "\nPorta takılı aygıt fazla akım çekiyor ya da soket / kart üzerinde kısa devre var."
+      + "\nAygıtları tek tek çıkararak deneyin; port boşken de sürüyorsa donanım arızası olabilir.\n\n" + tip;
+  }
+  s.t.usb.tip = tip + "\n\nTıklayın: USB aygıtları (unbind / bind / sıfırla)";
+  s.t.usb.can = true;
+  s.throttled = parseThrottled(g("THR"));
   return s;
 }
 
@@ -417,6 +539,23 @@ function ago(ms) {
 const numTr = (v) => Number(v).toLocaleString("tr-TR", { maximumFractionDigits: 2, useGrouping: false });
 /** "Ahmet Yılmaz" → "A*** Y***" (ekran paylaşımında ad görünmesin). */
 const mask = (name) => name.split(/\s+/).filter(Boolean).map((w) => w[0].toLocaleUpperCase("tr") + "***").join(" ");
+/**
+ * Filtre menüsü (WPF DeviceFilters): yalnız RasyoBOX'u olan kartlar süzülür; henüz okunmamış değerler koşula uymaz.
+ */
+const down = (x) => ["off", "missing", "error"].includes(x?.state);
+const FILTERS = [
+  { label: "Tümü", match: null },
+  { label: "Ulaşılamayanlar", match: (d) => d.unreachable },
+  { label: "SerialWorker çalışmayanlar", match: (d) => down(d.s?.t?.sw) },
+  { label: "WEB kapalı olanlar", match: (d) => down(d.s?.t?.web) },
+  { label: "Herhangi bir servisi kapalı olanlar", match: (d) => ["sw", "web", "tui", "cron", "login"].some((k) => down(d.s?.t?.[k])) },
+  { label: "USB aşırı akım olanlar", match: (d) => !!d.s?.usbOverCurrent },
+  { label: "Sıcaklığı 60 °C ve üstü olanlar", match: (d) => ["warn", "error"].includes(d.s?.temp?.sev) },
+  { label: "Güç / voltaj sorunu olanlar", match: (d) => !!d.s?.throttled },
+  { label: "HDMI / ekran sorunu olanlar", match: (d) => d.s?.hdmi?.sev === "warn" },
+  { label: "Disk doluluğu yüksek olanlar", match: (d) => ["warn", "error"].includes(d.s?.disk?.sev) },
+  { label: "MAC uyuşmazlığı olanlar", match: (d) => !!d.s?.excelMacMismatch },
+];
 /** Excel'de "12", " 12 " ya da "12.0" olabilir. */
 const bedKey = (v) => { const t = String(v ?? "").trim(); const n = Number(t); return t && Number.isInteger(n) && n >= 0 ? String(n) : t; };
 const dayCount = (kabul) => {
@@ -502,6 +641,7 @@ export function createControl(ctx) {
   let patientsBusy = false, patientsLoaded = false, patientStatus = "";
   // Kart | Liste görünümü ve "Ağ ayrıntıları" (tüm kartlarda AĞ bölümü) bu tarayıcıda hatırlanır
   let layout = storeGet("rbox.ctl.layout") === "liste" ? "liste" : "kart";
+  let filterIdx = 0;                                              // Filtre menüsü (FILTERS); kaydedilmez, açılışta Tümü
   let netOpen = storeGet("rbox.ctl.net") !== "0";
 
   // Araç çubuğu: düğmeler yalnız simge, adı ve ne yaptığı ipucunda (WPF 1.58.1). Aç / kapat düğmeleri açıkken vurgulu.
@@ -524,6 +664,9 @@ export function createControl(ctx) {
       <div class="card-b row" style="padding-top:0">
         <div class="seg mini" id="cLayout" role="tablist" aria-label="Görünüm">
           <button data-l="kart" title="Görünüm: kart">${ICONS.grid}</button><button data-l="liste" title="Görünüm: liste · her cihaz bir satır">${ICONS.list}</button></div>
+        <span class="row tight cfilter" title="Filtre · yalnız seçilen koşula uyan cihazları göster">${ICONS.filter}
+          <select id="cFilter" style="width:250px" aria-label="Filtre">${FILTERS.map((f, i) => `<option value="${i}">${esc(f.label)}</option>`).join("")}</select>
+          <button class="btn ib" id="cFilterClear" hidden title="Filtreyi kaldır · tüm cihazları göster">${ICONS.xmark}</button></span>
         <div class="seg mini" id="cView" role="tablist" aria-label="Kart içeriği">
           <button data-v="cihaz" title="Cihaz · tüm kartlarda RasyoBOX istatistikleri">${ICONS.chip}</button><button data-v="hasta" title="Hasta · tüm kartlarda yataktaki hasta (YBDB modülündeki bağlantı kullanılır)">${ICONS.user}</button></div>
         <button class="btn ib tgl" id="cHide" aria-pressed="false">${ICONS.eyeOff}</button>
@@ -541,7 +684,7 @@ export function createControl(ctx) {
     note: $("#cNote", root), grid: $("#cGrid", root), status: $("#cStatus", root),
     restartAll: $("#cRestartAll", root), rebootAll: $("#cRebootAll", root),
     view: $("#cView", root), hide: $("#cHide", root), patients: $("#cPatients", root), pstatus: $("#cPStatus", root),
-    layout: $("#cLayout", root), net: $("#cNet", root),
+    layout: $("#cLayout", root), net: $("#cNet", root), filter: $("#cFilter", root), filterClear: $("#cFilterClear", root),
   };
 
   const setStatus = (t) => { statusText = t; el.status.textContent = `${t}  ·  SSH bilgileri üst banttaki SSH düğmesinden, hasta bilgileri YBDB modülündeki bağlantıdan alınır.`; };
@@ -614,8 +757,8 @@ export function createControl(ctx) {
   function ifaceHtml(n) {
     return `<div class="iface${n.isVia ? " via" : ""}">
       <div class="ih"><span class="dot${n.isUp ? " up" : ""}"></span><b class="mono">${n.name}</b>
-        <span style="margin-left:auto">${n.isVia ? '<span class="pill">bağlantı</span>' : ""}${n.isInternet ? '<span class="pill">internet çıkışı</span>' : ""}</span></div>
-      <div class="kv"><span>IP</span><span class="mono">${esc(n.address)}</span>
+        <span style="margin-left:auto">${n.linkWarn ? `<span class="pill warn" title="${esc(n.linkTip)}">⚠ ${esc(n.linkWarn)}</span>` : ""}${n.isVia ? '<span class="pill">bağlantı</span>' : ""}${n.isInternet ? '<span class="pill">internet çıkışı</span>' : ""}</span></div>
+      <div class="kv"><span>IP</span><span><span class="mono">${esc(n.address)}</span>${n.ipSource ? `<span class="ipsrc${n.ipSourceWarn ? " warn" : n.ipSource === "DHCP" ? " dhcp" : ""}" title="${esc(n.ipSourceTip)}">${esc(n.ipSource)}</span>` : ""}</span>
         <span>GW</span><span class="mono">${esc(n.gateway)}</span>
         <span>MAC</span><span class="mono">${esc(n.mac)}${n.macMatches ? '<span class="macok" title="Excel ile eşleşiyor">✓</span>' : ""}</span></div></div>`;
   }
@@ -707,7 +850,7 @@ export function createControl(ctx) {
     const expand = `<button class="btn mini ib xbtn" data-act="expand" data-id="${d.id}" ${!s || !s.canExpand || busy ? "disabled" : ""} title="${esc(s?.expandTip ?? "Bir kez okunduktan sonra kullanılabilir")}">${ICONS.down}</button>`;
     // Kompakt kart (WPF 1.55–1.58): sıcaklık · çalışma süresi · işlemci / bellek / depolama yüzde + kullanılan/toplam · kareler · AĞ
     h += `<div class="dbody${pat ? " hid" : ""}">
-      <div class="trow" title="Sıcaklık · çalışma süresi"><b class="tv ${s?.temp.sev ?? ""}">${esc(s?.temp.text ?? DASH)}</b><span class="muted">·</span><span class="upt">${esc(s?.uptime ?? DASH)}</span></div>
+      <div class="trow" title="Sıcaklık · çalışma süresi"><b class="tv ${s?.temp.sev ?? ""}">${esc(s?.temp.text ?? DASH)}</b><span class="muted">·</span><span class="upt">${esc(s?.uptime ?? DASH)}</span>${s?.throttled ? `<span class="badge sev-${s.throttled.sev} thr" title="${esc(s.throttled.tip)}">${esc(s.throttled.text)}</span>` : ""}</div>
       <div class="res3">
         ${resCell("İşlemci", s?.cpu?.text, s?.cpu?.sev, s?.cpu?.detail, "İşlemci kullanımı (0,5 sn ölçüm). Yük: son 1 dakikanın ortalaması (çekirdek sayısını aşarsa işlemci yetişemiyor).")}
         ${resCell("Bellek", mem?.pctText, mem?.sev, mem?.text, `Bellek (RAM): ${mem?.text ?? DASH}`)}
@@ -783,12 +926,20 @@ export function createControl(ctx) {
     return h + `</div></div>`;
   }
 
+  /** Liste görünümünde HASTA hücresi: YBDB'de yatan hastanın adı ("İsimleri gizle"ye uyar), yoksa "—". */
+  function patCell(d) {
+    const r = d.pt?.state === "occupied" ? d.pt.p : null;
+    const full = r ? `${r.adi ?? ""} ${r.soyadi ?? ""}`.trim() : "";
+    const name = full ? (hideNames ? mask(full) : full) : "";
+    return name ? `<span class="lpat" title="${esc(name)}">${esc(name)}</span>` : `<span class="lpat none">${DASH}</span>`;
+  }
+
   /** Liste görünümünde bir cihaz satırı (WPF DeviceRow). Sütunlar .lgrid ile başlıkla aynı. */
   function rowHtml(d) {
     const s = d.s, disabled = busy ? "disabled" : "";
     const cls = ["lrow lgrid", d.unreachable ? "unreach" : "", d.busy ? "busy" : ""].join(" ");
     let h = `<div class="${cls}" data-id="${d.id}"><span class="bar" style="background:${unitColor(d.room)}"></span>
-      <div class="lname"><b title="${esc(d.yatakAdi)}">${esc(d.yatakAdi)}</b><small>${esc(rooms[d.room].title)}</small></div>`;
+      <div class="lname"><b title="${esc(d.yatakAdi)}">${esc(d.yatakAdi)}</b><small>${esc(rooms[d.room].title)}</small></div>${patCell(d)}`;
     if (d.bedOnly) return h + `<div class="lspan sm muted">RasyoBOX yok · Yatak ID <span class="mono">${esc(d.yatakId)}</span></div></div>`;
     const t = tiles(d);
     const val = (v, sev, tip = "") => `<b class="tv ${v ? sev ?? "" : ""}" title="${esc(tip)}">${esc(v || DASH)}</b>`;
@@ -823,10 +974,11 @@ export function createControl(ctx) {
       return;
     }
     const list = layout === "liste";
-    let html = list ? `<div class="lhead lgrid"><span></span><span>Yatak / oda</span><span>IP</span><span>Durum</span><span>Hizmetler</span>
+    let html = list ? `<div class="lhead lgrid"><span></span><span>Yatak / oda</span><span>Hasta</span><span>IP</span><span>Durum</span><span>Hizmetler</span>
       <span>Sıcaklık</span><span>CPU</span><span>RAM</span><span>Disk</span><span>Çalışma</span><span></span></div>` : "";
     for (const rm of rooms) {
-      const items = devices.filter((d) => d.room === rm.idx);
+      const f = FILTERS[filterIdx].match;
+      const items = devices.filter((d) => d.room === rm.idx && (!f || (!d.bedOnly && f(d))));
       if (items.length === 0) continue;
       const online = items.filter((d) => d.online).length, problems = items.filter((d) => d.unreachable).length;
       const beds = items.filter((d) => d.bedOnly).length, n = items.length - beds;
@@ -1065,6 +1217,12 @@ export function createControl(ctx) {
     if (ok) await refresh([d]);
   }
 
+  /** USB aygıtları paneli (WPF UsbWindow); kapanınca kart yeniden okunur. */
+  async function openUsbFor(d) {
+    if (ctx.requireSsh && !(await ctx.requireSsh())) return;
+    openUsb(d.ip, d.yatakAdi !== d.ip ? `${d.yatakAdi} (${d.ip})` : d.ip, () => { if (!busy && !d.busy) refresh([d]); });
+  }
+
   async function openTtyFor(d) {
     if (ctx.requireSsh && !(await ctx.requireSsh())) return;
     openTty(d.ip, d.yatakAdi !== d.ip ? `${d.yatakAdi} (${d.ip})` : d.ip);
@@ -1093,7 +1251,17 @@ export function createControl(ctx) {
   el.restartAll.addEventListener("click", () => { const c = deviceCards(); restartSw(c, `${c.length} cihaz için: SerialWorker servisi yeniden başlatılsın mı?`); });
   el.rebootAll.addEventListener("click", () => { const c = deviceCards(); reboot(c, `${c.length} cihaz için: Cihazlar YENİDEN BAŞLATILSIN mı?\n\nCihazlar yaklaşık 1 dakika boyunca veri gönderemez.`); });
   el.view.addEventListener("click", (e) => { const c = e.target.closest("[data-v]"); if (c) setGlobalView(c.dataset.v); });
-  el.hide.addEventListener("click", () => { hideNames = !hideNames; storeSet("rbox.ctl.hideNames", hideNames ? "1" : "0"); render(); });
+  el.filter.addEventListener("change", () => { filterIdx = +el.filter.value || 0; el.filterClear.hidden = filterIdx === 0; render(); });
+  el.filterClear.addEventListener("click", () => { el.filter.value = "0"; el.filter.dispatchEvent(new Event("change")); });
+  el.hide.addEventListener("click", () => {
+    hideNames = !hideNames; storeSet("rbox.ctl.hideNames", hideNames ? "1" : "0"); render();
+    window.dispatchEvent(new CustomEvent("rbox-hidenames"));   // TCP Hasta listesi ile ortak
+  });
+  // TCP Hasta listesinden değiştirildi
+  window.addEventListener("rbox-hidenames", () => {
+    const v = storeGet("rbox.ctl.hideNames") !== "0";
+    if (v !== hideNames) { hideNames = v; render(); }
+  });
   el.net.addEventListener("click", () => {
     netOpen = !netOpen; storeSet("rbox.ctl.net", netOpen ? "1" : "0");
     devices.forEach((d) => { d.netOpen = netOpen; });
@@ -1121,6 +1289,7 @@ export function createControl(ctx) {
     if (b.dataset.act === "copyip") { copyIpBtn(d.ip, b); return; }
     if (b.dataset.act === "update") { ctx.openInUpdate?.(d.ip); return; }
     if (b.dataset.act === "tty") { openTtyFor(d); return; }
+    if (b.dataset.act === "tog" && b.dataset.t === "usb") { openUsbFor(d); return; }
     if (b.dataset.act === "net") { d.netOpen = !d.netOpen; render(); return; }
     // Hasta tarafı SSH işlemlerinden bağımsız: cihazlar okunurken de kullanılabilir
     if (b.dataset.act === "view") {

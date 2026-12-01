@@ -221,13 +221,15 @@ namespace RboxAgent.Modules.Ping
                 string? bedId = null, bedError = null;
                 if (wantBed)
                 {
-                    using var cmd = cli.CreateCommand($"cat {JsonSettingsPath} 2>/dev/null || echo __RBOX_NOFILE__");
+                    using var cmd = cli.CreateCommand(
+                        $"f={JsonSettingsPath}; if [ ! -e \"$f\" ]; then echo __RBOX_NOFILE__; " +
+                        "elif [ ! -r \"$f\" ]; then echo __RBOX_NOREAD__; else cat \"$f\"; fi");
                     cmd.CommandTimeout = TimeSpan.FromMilliseconds(timeoutMs);
                     await cmd.ExecuteAsync(timeoutCts.Token).ConfigureAwait(false);
                     string text = cmd.Result ?? "";
                     var m = BedIdRx.Match(text);
                     if (m.Success) bedId = long.TryParse(m.Groups[1].Value, out long n) ? n.ToString() : m.Groups[1].Value;
-                    else bedError = text.Contains("__RBOX_NOFILE__") ? "JsonSettings.json bulunamadı" : "JsonSettings.json içinde YatakId yok";
+                    else bedError = DescribeBedReadFailure(text, user);
                 }
 
                 cli.Disconnect();
@@ -241,10 +243,44 @@ namespace RboxAgent.Modules.Ping
             {
                 return (mac, null, "SSH kullanıcı adı / şifre kabul edilmedi");
             }
-            catch
+            catch (Exception ex) when (ex is OperationCanceledException or Renci.SshNet.Common.SshOperationTimeoutException)
             {
-                return (mac, null, "SSH bağlantısı kurulamadı (zaman aşımı)");
+                return (mac, null, $"SSH zaman aşımı ({timeoutMs} ms içinde yanıt yok)");
             }
+            catch (Renci.SshNet.Common.SshConnectionException ex)
+            {
+                return (mac, null, "SSH bağlantısı koptu: " + FirstLine(ex.Message));
+            }
+            catch (SocketException ex)
+            {
+                return (mac, null, "SSH bağlantı hatası: " + FirstLine(ex.Message));
+            }
+            catch (Exception ex)
+            {
+                return (mac, null, "SSH hatası: " + FirstLine(ex.Message));
+            }
+        }
+
+        private static readonly Regex BedIdAnyRx = new(@"""YatakId""\s*:\s*([^,}\r\n]*)", RegexOptions.IgnoreCase);
+
+        /// <summary>JsonSettings.json'dan sayısal YatakId çıkmadıysa nedenini söyler.</summary>
+        private static string DescribeBedReadFailure(string text, string user)
+        {
+            if (text.Contains("__RBOX_NOFILE__")) return "JsonSettings.json bulunamadı";
+            if (text.Contains("__RBOX_NOREAD__")) return $"JsonSettings.json okunamıyor ('{user}' kullanıcısının okuma izni yok)";
+            if (string.IsNullOrWhiteSpace(text)) return "JsonSettings.json boş";
+            var any = BedIdAnyRx.Match(text);
+            if (!any.Success) return "JsonSettings.json içinde YatakId anahtarı yok";
+            string value = any.Groups[1].Value.Trim();
+            return value.Length == 0 || value == "\"\"" ? "YatakId boş"
+                 : value.Equals("null", StringComparison.OrdinalIgnoreCase) ? "YatakId null"
+                 : $"YatakId sayı değil: {(value.Length > 40 ? value[..40] + "…" : value)}";
+        }
+
+        private static string FirstLine(string s)
+        {
+            int i = s.IndexOfAny(new[] { '\r', '\n' });
+            return (i < 0 ? s : s[..i]).Trim();
         }
 
         private static string? ParseMacFromInterfaceList(string? output)

@@ -305,6 +305,10 @@ const METRICS = {
   MDC_VENT_MODE: ["Ventilasyon modu", "Vent. modu"], MDC_EVT_STAT_DEV: ["Cihaz durumu", "Cihaz durumu"],
   MDC_EVT_STAT_MODE_SIGH_ACTIVE: ["İç çekme", "Sigh"], MDC_VENT_PRESS_AWAY_END_EXP_POS: ["PEEP", "PEEP"],
   MDC_VENT_PRESS_AWAY_END_EXP_POS_SETTING: ["PEEP (ayar)", "PEEP ayar"], MDC_PRESS_AWAY_INSP_PEAK: ["Tepe basınç", "Ppeak"],
+  MDC_VENT_PRESS_AWAY: ["Tepe basınç", "Ppeak"], MDC_MASS_BODY_ACTUAL: ["Kilo", "Kilo"],
+  MDC_VENT_TIME_PD_INSP_BACKUP_SETTING: ["Apne inspirasyon süresi (ayar)", "Tinsp apne ayar"],
+  MDC_VENT_TIME_PD_INSP_PAUSE_PERCENT_SETTING: ["İnspiratuar duraklama yüzdesi (ayar)", "Tpause ayar"],
+  MDC_VENT_VOL_TIDAL_SETTING: ["Tidal hacim (ayar)", "VT ayar"],
   MDC_PRESS_RESP_PLAT: ["Plato basıncı", "Pplat"], MDC_PRESS_AWAY_INSP_MEAN: ["Ortalama hava yolu basıncı", "Pmean"],
   MDC_VOL_AWAY_TIDAL_EXP: ["Tidal hacim (ekspirasyon)", "VTe"], MDC_VOL_AWAY_TIDAL_INSP: ["Tidal hacim (inspirasyon)", "VTi"],
   MDC_VOL_AWAY_TIDAL_PER_IBW: ["Tidal hacim / ideal kilo", "VT/kg"], MDC_VOL_AWAY_TIDAL_EXP_BTSD_PS: ["VTe (spontan)", "VTe spn"],
@@ -334,7 +338,7 @@ const UNITS = {
   MDC_DIM_MILLI_L_PER_MIN: "mL/dk", MDC_DIM_PER_MIN: "/dk", MDC_DIM_DIMLESS: "", MDC_DIM_X_G: "g", MDC_DIM_KILO_G: "kg",
   MDC_DIM_MILLI_L_PER_HR: "mL/sa", MDC_DIM_MIN: "dk", MDC_DIM_HR: "sa", MDC_DIM_CENTI_M: "cm", MDC_DIM_MICRO_G_PER_ML: "µg/mL",
   MDC_DIM_MILLI_L_PER_KG: "mL/kg", MDC_DIM_MILLI_L_PER_CM_H2O: "mL/cmH₂O", MDC_DIM_CM_H2O_PER_L_PER_SEC: "cmH₂O/L/s",
-  MDC_DIM_PER_L_PER_MIN: "1/(L·dk)", MNDRY_DIM_JOULES_PER_MIN: "J/dk", MDC_DIM_MILLI_BAR: "mbar",
+  MDC_DIM_PER_L_PER_MIN: "1/(L·dk)", MNDRY_DIM_JOULES_PER_MIN: "J/dk", MDC_DIM_MILLI_BAR: "mbar", MDC_DIM_BREATHS_PER_MIN_PER_L: "/dk/L",
 };
 
 export const fieldName = (seg, f) => FIELDS[`${seg}-${f}`] || "";

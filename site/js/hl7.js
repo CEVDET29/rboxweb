@@ -106,6 +106,99 @@ class WaveBed {
   setValues(values) {
     for (const ch of this.channels) ch.numbers = ch.valueShorts.filter((s) => values.has(s)).map((s) => `${s} ${values.get(s)}`).join("\n");
   }
+
+  /**
+   * Ayrıntılı kart (WPF WaveBed.SetParams): yatağın son ölçümlerinden (anahtar başına en son gelen). En önemliler büyük
+   * kutuda (primary), diğerleri başlıklı gruplarda, cihaz ayarları (…_SETTING) ayrı. Basınçlar tek satırda "S/D (O)".
+   */
+  setParams(latest) {
+    if (!this.params) Object.assign(this, { params: new Map(), primary: [], groups: [], settings: [] });
+    const list = [...latest.values()].filter((o) => !o.isWave && o.hasValue);
+    const sevOf = (s) => (s === "error" || s === "warn" ? s : "");
+    const grouped = new Map();
+    for (const o of list) if (o.group != null) { let g = grouped.get(o.group); if (!g) grouped.set(o.group, (g = [])); g.push(o); }
+    for (const [gk, g] of grouped) {
+      const part = (p) => g.find((o) => o.part === p)?.value;
+      const s = part("S"), d = part("D"), mean = part("M");
+      const text = s != null && d != null ? `${s}/${d}` + (mean != null ? ` (${mean})` : "") : mean ?? s ?? d ?? "";
+      const sev = g.some((o) => o.severity === "error") ? "error" : g.some((o) => o.severity === "warn") ? "warn" : "";
+      const first = g[0];
+      this.putParam("g:" + gk, gk, false, text, first.unit, first.isAperiodic ? first.timeText : "", sev, gk, "PRESS_BLD", first.name);
+    }
+    for (const o of list) {
+      if (o.group != null) continue;
+      const setting = o.mnemonic.includes("_SETTING") || o.short.endsWith(" ayar");
+      const label = setting && o.short.endsWith(" ayar") ? o.short.slice(0, -5) : o.short;
+      this.putParam("m:" + o.key, label, setting, o.value, o.unit, o.isAperiodic ? o.timeText : o.rangeText, sevOf(o.severity),
+        o.name + (o.codeText ? "\n" + o.codeText : ""), o.mnemonic, o.name);
+    }
+  }
+  putParam(key, label, setting, value, unit, note, sev, tip, mnemonic, name) {
+    let p = this.params.get(key);
+    if (!p) {
+      this.params.set(key, (p = { label, setting, tip }));
+      const primary = this.kind === "vent" ? VENT_PRIMARY : MONITOR_PRIMARY;
+      const rank = primary.indexOf(label);
+      if (setting) this.settings.push(p);
+      else if (rank >= 0) {
+        let at = 0;
+        while (at < this.primary.length && primary.indexOf(this.primary[at].label) < rank) at++;
+        this.primary.splice(at, 0, p);
+      } else {
+        const title = classifyParam(mnemonic, name, label, value);
+        let grp = this.groups.find((x) => x.title === title);
+        if (!grp) {
+          grp = { title, items: [] };
+          const order = PARAM_GROUP_ORDER.indexOf(title);
+          let at = 0;
+          while (at < this.groups.length && PARAM_GROUP_ORDER.indexOf(this.groups[at].title) < order) at++;
+          this.groups.splice(at, 0, grp);
+        }
+        grp.items.push(p);
+      }
+    }
+    Object.assign(p, { value, unit, note, sev });
+    // Dalgası olan ölçüm dalganın rengiyle (HR yeşil, SpO₂ camgöbeği …)
+    p.accent = this.channels.find((c) => c.valueShorts.includes(label))?.color ?? "";
+  }
+}
+
+// Ayrıntılı kartın büyük kutusundaki değerler (bu sırayla) ve grupların sırası (WPF WaveBed)
+const VENT_PRIMARY = ["Ppeak", "PEEP", "VTe", "MVe", "ftotal", "FiO₂"];
+const MONITOR_PRIMARY = ["HR", "SpO₂", "PR", "RR", "NIBP", "ABP", "ART", "EtCO₂", "T", "T1", "T2"];
+const PARAM_GROUP_ORDER = ["DURUM", "RİTİM", "PERFÜZYON", "BASINÇ", "HACİM", "SOLUNUM", "AKCİĞER MEKANİĞİ", "GAZ", "ISI", "HASTA", "DİĞER"];
+
+/** Ölçümün grubu: sayı içermeyen değer "DURUM"; diğerleri koduna ve adına göre; uymayan "DİĞER". */
+function classifyParam(mnemonic, name, label, value) {
+  if (!/\d/.test(value)) return "DURUM";
+  const h = `${mnemonic} ${name} ${label}`.toLocaleUpperCase("tr-TR");
+  const has = (...parts) => parts.some((p) => h.includes(p));
+  if (has("MASS_BODY", "LEN_BODY", "IBW", "IDEAL", "İDEAL", "BOY", "KİLO", "HEIGHT", "WEIGHT")) return "HASTA";
+  if (has("COMPL", "RES_AWAY", "ELAS", "TIME_CONST", "KOMPLİYANS", "DİRENÇ", "RCEKSP", "RCINSP", "WOB")) return "AKCİĞER MEKANİĞİ";
+  if (has("VOL_", "LEAK", "KAÇAK", "HACİM")) return "HACİM";
+  if (has("PRESS_AWAY", "PRESS_OCCL", "PEEP", "PPLAT", "PMEAN", "PMIN", "P0.1")) return "BASINÇ";
+  if (has("PRESS_BLD", "PRESS_INTRA", "CVP", "ICP", "BASINÇ")) return "BASINÇ";
+  // Nabız oksimetrisi gazdan önce ("…SAT_O2" gaz sanılmasın)
+  if (has("PULS_OXIM", "PERF", "SPO2", "SPO₂", "PLETH")) return "PERFÜZYON";
+  if (has("CONC_", "CO2", "CO₂", "O2", "O₂", "AGENT", "N2O")) return "GAZ";
+  if (has("RESP", "RATIO_IE", "TIME_PD", "BREATH", "APNEA", "SOLUNUM", "I:E")) return "SOLUNUM";
+  if (has("ECG", "ARRHY", "PVC", "VPB", "ST_", "QT", "PAUSE", "DURAKLAMA", "RİTİM", "HEART", "HR")) return "RİTİM";
+  if (has("TEMP", "SICAKLIK")) return "ISI";
+  return "DİĞER";
+}
+
+/** Ayrıntılı kartın değer paneli (koyu monitör zemininde; renkler sabit, WPF WaveValuesPanel). */
+function valuesHtml(b) {
+  if (!b.params) return "";
+  const valColor = (p) => (p.sev === "error" ? "#F87171" : p.sev === "warn" ? "#FBBF24" : p.accent || "#F1F5F9");
+  const labCls = (p) => (p.sev ? ` ${p.sev}` : "");
+  const tile = (p) => `<div class="h7-vt${labCls(p)}" title="${esc(p.tip)}"><div class="h7-vth"><span class="h7-vl">${esc(p.label)}</span><span class="h7-vu">${esc(p.unit)}</span></div>
+    <div class="h7-vv${p.value.length > 7 ? " long" : ""}" style="color:${valColor(p)}">${esc(p.value)}</div><div class="h7-vn">${esc(p.note)}</div></div>`;
+  const line = (p, plain) => `<div class="h7-vr${plain ? "" : labCls(p)}" title="${esc(p.tip)}"><span class="h7-vl">${esc(p.label)}</span>
+    <span><b style="color:${plain ? "#F1F5F9" : valColor(p)}">${esc(p.value)}</b> <span class="h7-vu">${esc(p.unit)}</span></span></div>`;
+  return (b.primary.length ? `<div class="h7-vtiles">${b.primary.map(tile).join("")}</div>` : "")
+    + (b.groups.length ? `<div class="h7-vgroups">${b.groups.map((g) => `<div class="h7-vg"><div class="h7-vgh">${esc(g.title)}</div>${g.items.map((p) => line(p, false)).join("")}</div>`).join("")}</div>` : "")
+    + (b.settings.length ? `<div class="h7-vg h7-vset"><div class="h7-vgh">AYARLAR</div><div class="h7-vsetl">${b.settings.map((p) => line(p, true)).join("")}</div></div>` : "");
 }
 
 // ── Dalga çizimi: canvas, ortak döngü (saniyede ~25 kare), yalnız görünenler ──
@@ -125,23 +218,165 @@ function loop(t) {
   for (const ch of chans) ch.advance(dt);
   for (const v of views) if (v.visible) v.draw();
 }
+/** Orta çizgi (soluk, noktalı). */
+function midLine(ctx, w, h) {
+  ctx.save();
+  ctx.strokeStyle = "rgba(148,163,184,.18)"; ctx.lineWidth = 1; ctx.setLineDash([1, 3]);
+  ctx.beginPath(); ctx.moveTo(0, Math.floor(h / 2) + 0.5); ctx.lineTo(w, Math.floor(h / 2) + 0.5); ctx.stroke();
+  ctx.restore();
+}
+function strokeStyle(ctx, color, dpr) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6 * Math.max(1, dpr * 0.8);
+  ctx.lineJoin = "round"; ctx.lineCap = "round";
+}
 function hookLoop() {
   if (views.size && !raf) { lastT = 0; raf = requestAnimationFrame(loop); }
   else if (!views.size && raf) { cancelAnimationFrame(raf); raf = 0; }
 }
 
+/** Çizim modu (WPF Hl7WaveMode): tarama (varsayılan) ya da kaydırma; bütün dalgalar için ortak, tarayıcıda hatırlanır. */
+let waveSweep = storeGet("rbox.hl7.wavemode") !== "scroll";
+function setWaveSweep(on) {
+  if (on === waveSweep) return;
+  waveSweep = on;
+  storeSet("rbox.hl7.wavemode", on ? "sweep" : "scroll");
+  for (const v of views) v.reset();
+}
+
 class WaveView {
   constructor(canvas, ch, seconds) {
-    Object.assign(this, { canvas, ch, seconds, visible: !io, lastStep: NaN, lo: NaN, hi: NaN });
+    Object.assign(this, { canvas, ch, seconds, visible: !io });
     canvas._wave = this;
     this.ctx = canvas.getContext("2d");
+    this.reset();
   }
   attach() { views.add(this); io?.observe(this.canvas); hookLoop(); }
   detach() { views.delete(this); io?.unobserve(this.canvas); hookLoop(); }
+  /** Mod değişti: ölçek ve çizim durumu baştan (ilk karede bütün dalga yeniden çizilir). */
+  reset() {
+    this.lastStep = NaN; this.lo = NaN; this.hi = NaN;
+    this.sStep = null; this.sPerCol = NaN; this.cLo = null; this.cHi = null;
+  }
   draw() {
-    const ch = this.ch, cv = this.canvas, dpr = window.devicePixelRatio || 1;
+    const cv = this.canvas, dpr = window.devicePixelRatio || 1;
     const w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
     if (w < 4 || h < 4) return;
+    if (waveSweep) this.drawSweep(w, h, dpr); else this.drawScroll(w, h, dpr);
+  }
+
+  // ── Tarama (WPF WaveformCanvas.SweepDraw) ──
+  // Sütun k (mutlak; örnekler [k·perCol, (k+1)·perCol)) ekranda k mod w konumunda. Yazma başının önündeki boşluk bir önceki
+  // taramayı siler. Her karede yalnız yeni sütunlar (ve önceki iki sütun) silinip çizilir; boyut, ölçek değişince ya da
+  // imleç atlayınca bütün ekran.
+  drawSweep(w, h, dpr) {
+    const ch = this.ch, cv = this.canvas, ctx = this.ctx;
+    const perCol = (this.seconds * ch.rate) / w;
+    const step = Math.floor(ch.cursor / perCol);
+    const gap = Math.min(Math.min(Math.max(Math.floor(w / 40), Math.round(6 * dpr)), Math.round(24 * dpr)), Math.floor(w / 4));
+    const data = w - gap;
+    let full = false;
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; full = true; }
+    if (!this.cLo || this.cLo.length !== w) { this.cLo = new Float64Array(w).fill(NaN); this.cHi = new Float64Array(w).fill(NaN); full = true; }
+    if (!full && step === this.sStep) return;
+    if (this.sStep == null || perCol !== this.sPerCol || step < this.sStep || step - this.sStep >= data) full = true;
+    const k1 = step;
+    let k0 = full ? step - data : Math.max(this.sStep - 2, step - data);
+    let pts = this.sweepPoints(k0, k1, perCol, w, gap);
+    if (this.sweepScale(w) && !full) { full = true; k0 = step - data; pts = this.sweepPoints(k0, k1, perCol, w, gap); }
+    this.sPerCol = perCol; this.sStep = step;
+    // Silinecek ve çizilecek bölge: [k0, k1 + gap) sütunları (ekranın sonunda başa sarabilir)
+    const x0 = ((k0 % w) + w) % w, len = Math.min(w, k1 + gap - k0);
+    const rects = x0 + len <= w ? [[x0, len]] : [[x0, w - x0], [0, x0 + len - w]];
+    ctx.save();
+    ctx.beginPath();
+    for (const [x, rw] of rects) { ctx.clearRect(x, 0, rw, h); ctx.rect(x, 0, rw, h); }
+    ctx.clip();
+    midLine(ctx, w, h);
+    if (!Number.isNaN(this.lo) && pts.xs.length) {
+      const range = Math.max(this.hi - this.lo, 1e-6), top = 2 * dpr, span = h - 4 * dpr;
+      strokeStyle(ctx, ch.color, dpr);
+      // Noktalar başa sarmadan (x0'dan sağa) yazılır; ekranın sonunu aşan kısım bir de w sola kaydırılarak çizilir
+      for (const off of rects.length > 1 ? [0, -w] : [0]) {
+        ctx.beginPath();
+        let pen = false;
+        for (let i = 0; i < pts.xs.length; i++) {
+          const v = pts.vs[i];
+          if (Number.isNaN(v)) { pen = false; continue; }
+          const x = pts.xs[i] + off, y = top + ((this.hi - v) / range) * span;
+          if (pen) ctx.lineTo(x, y); else { ctx.moveTo(x, y); pen = true; }
+        }
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  /** [k0, k1) sütunlarının noktaları (soldaki iki sütunla: çizgi kesintisiz gelsin) ve ekran sütunlarının değer aralığı. */
+  sweepPoints(k0, k1, perCol, w, gap) {
+    const ch = this.ch, xs = [], vs = [];
+    const base = k0 - (((k0 % w) + w) % w);   // x = k − base: başa sarmadan
+    let cLo = NaN, cHi = NaN;
+    const pt = (x, v) => {
+      xs.push(x); vs.push(v);
+      if (Number.isNaN(v)) return;
+      if (Number.isNaN(cLo) || v < cLo) cLo = v;
+      if (Number.isNaN(cHi) || v > cHi) cHi = v;
+    };
+    if (ch.written > 0) {
+      for (let k = k0 - 2; k < k1; k++) {
+        const cx = k - base + 0.5;
+        cLo = cHi = NaN;
+        if (perCol < 1) {
+          const pos = (k + 0.5) * perCol, i0 = Math.floor(pos);
+          const a = ch.at(i0), b = ch.at(i0 + 1), f = pos - i0;
+          pt(cx, Number.isNaN(a) ? b : Number.isNaN(b) ? a : a + (b - a) * f);
+        } else {
+          const s0 = Math.floor(k * perCol);
+          let s1 = Math.floor((k + 1) * perCol);
+          if (s1 <= s0) s1 = s0 + 1;
+          if (perCol <= 6) {
+            let sum = 0, m = 0;
+            for (let i = s0; i < s1; i++) { const v = ch.at(i); if (!Number.isNaN(v)) { sum += v; m++; } }
+            pt(cx, m ? sum / m : NaN);
+          } else {
+            let mn = NaN, mx = NaN, imn = 0, imx = 0;
+            for (let i = s0; i < s1; i++) {
+              const v = ch.at(i);
+              if (Number.isNaN(v)) continue;
+              if (Number.isNaN(mn) || v < mn) { mn = v; imn = i; }
+              if (Number.isNaN(mx) || v > mx) { mx = v; imx = i; }
+            }
+            if (Number.isNaN(mn)) pt(cx, NaN);
+            else if (imn <= imx) { pt(cx, mn); if (mx !== mn) pt(cx, mx); }
+            else { pt(cx, mx); pt(cx, mn); }
+          }
+        }
+        if (k >= k0) { const sx = ((k % w) + w) % w; this.cLo[sx] = cLo; this.cHi[sx] = cHi; }
+      }
+    } else {
+      for (let k = k0; k < k1; k++) { const sx = ((k % w) + w) % w; this.cLo[sx] = this.cHi[sx] = NaN; }
+    }
+    for (let k = k1; k < k1 + gap; k++) { const sx = ((k % w) + w) % w; this.cLo[sx] = this.cHi[sx] = NaN; }
+    return { xs, vs };
+  }
+
+  /** Dikey ölçek (tarama): sığmayınca hemen genişler; ekrandaki dalga belirgin küçülünce (%60 altı) bir kerede daralır. Değiştiyse true. */
+  sweepScale(w) {
+    let lo = Infinity, hi = -Infinity;
+    for (let x = 0; x < w; x++) { if (this.cLo[x] < lo) lo = this.cLo[x]; if (this.cHi[x] > hi) hi = this.cHi[x]; }
+    if (lo > hi) return false;
+    const pad = Math.max((hi - lo) * 0.1, 1e-6), tlo = lo - pad, thi = hi + pad;
+    if (Number.isNaN(this.lo)) { this.lo = tlo; this.hi = thi; return true; }
+    if (lo < this.lo || hi > this.hi) { this.lo = Math.min(this.lo, tlo); this.hi = Math.max(this.hi, thi); return true; }
+    if (thi - tlo >= (this.hi - this.lo) * 0.6) return false;
+    this.lo = tlo; this.hi = thi;
+    return true;
+  }
+
+  // ── Kaydırma: her karede bütün dalga yeniden çizilir ──
+  drawScroll(w, h, dpr) {
+    const ch = this.ch, cv = this.canvas;
     // Tam piksel kaydırma: imleç sütun başına örnek sayısının katına yuvarlanır (kesirli adım çizgiyi titretir);
     // bir piksel ilerlemediyse yeniden çizilmez
     const perCol = (this.seconds * ch.rate) / w;
@@ -186,11 +421,7 @@ class WaveView {
     }
     const ctx = this.ctx;
     ctx.clearRect(0, 0, w, h);
-    // Orta çizgi (soluk, noktalı)
-    ctx.save();
-    ctx.strokeStyle = "rgba(148,163,184,.18)"; ctx.lineWidth = 1; ctx.setLineDash([1, 3]);
-    ctx.beginPath(); ctx.moveTo(0, Math.floor(h / 2) + 0.5); ctx.lineTo(w, Math.floor(h / 2) + 0.5); ctx.stroke();
-    ctx.restore();
+    midLine(ctx, w, h);
     if (lo > hi) return;
     // Dikey ölçek (eşikli): sığmazsa hemen genişler; belirgin küçülünce (%60 altı) yavaşça daralır
     const pad = Math.max((hi - lo) * 0.1, 1e-6), tlo = lo - pad, thi = hi + pad;
@@ -198,9 +429,7 @@ class WaveView {
     else if (lo < this.lo || hi > this.hi) { this.lo = Math.min(this.lo, tlo); this.hi = Math.max(this.hi, thi); }
     else if (thi - tlo < (this.hi - this.lo) * 0.6) { this.lo += (tlo - this.lo) * 0.05; this.hi += (thi - this.hi) * 0.05; }
     const range = Math.max(this.hi - this.lo, 1e-6), top = 2 * dpr, span = h - 4 * dpr;
-    ctx.strokeStyle = ch.color;
-    ctx.lineWidth = 1.6 * Math.max(1, dpr * 0.8);
-    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    strokeStyle(ctx, ch.color, dpr);
     ctx.beginPath();
     let pen = false;
     for (let i = 0; i < xs.length; i++) {
@@ -227,6 +456,7 @@ export function createHl7Panel(opts = {}) {
   let kind = KIND_LABEL[storeGet("rbox.hl7.kind")] ? storeGet("rbox.hl7.kind") : "all";
   let layout = storeGet("rbox.hl7.layout") === "single" ? "single" : "grid";
   let processWaves = storeGet("rbox.hl7.waves") === "1";
+  let cardMode = storeGet("rbox.hl7.card") === "detailed" ? "detailed" : "simple";   // dalga kartı: sade / ayrıntılı
   let ackOn = storeGet("rbox.hl7.ack") === "1";
   let tab = "obs";
   let shown = false;
@@ -243,6 +473,7 @@ export function createHl7Panel(opts = {}) {
   let bedSort = null, tableSort = null;   // { key, dir }
   // Dalgalar
   const waveBeds = new Map(), waveBedBySource = new Map(), vitals = new Map();
+  const latestObs = new Map();       // yatak → (ölçüm anahtarı → son ölçüm): ayrıntılı kart için
   let selectedWaveBed = null;
   let dirty = { list: true, detail: true, table: true, beds: true, waves: true };
 
@@ -266,7 +497,13 @@ export function createHl7Panel(opts = {}) {
   // ── Gövde ──
   const kindBar = () => `<span class="seg mini h7-kinds">${Object.entries(KIND_LABEL).map(([k, [l, t]]) =>
     `<button data-kind="${k}" title="${esc(t)}">${l} <span class="muted" data-kc="${k}">0</span></button>`).join("")}</span>`;
-  const layoutBar = () => `<span class="seg mini h7-layout">
+  const layoutBar = () => `<span class="seg mini h7-wmode">
+      <button data-wmode="scroll" title="Dalga sağdan sola kayar; her karede bütün dalga yeniden çizilir">Kaydırma</button>
+      <button data-wmode="sweep" title="Monitördeki gibi: çizgi soldan sağa yazılır, önündeki boşluk eskisini siler. Yalnız yeni kısım çizilir, işlemciyi daha az yorar.">Tarama</button></span>
+    <span class="seg mini h7-wcardsel">
+      <button data-wcard="simple" title="Kartlar yan yana: dalgalar ve yanında temel sayılar">Sade</button>
+      <button data-wcard="detailed" title="Her cihaz tam genişlikte bir kart: dalgalar ve dalga olmayan bütün son ölçümler (tansiyon, ısı, ventilatör değerleri …); ventilatör ayarları ayrı bölümde">Ayrıntılı</button></span>
+    <span class="seg mini h7-layout">
       <button data-layout="grid" title="Bütün yatakların dalgaları kart kart, aynı anda (merkezi monitör gibi)">Tüm yataklar</button>
       <button data-layout="single" title="Listeden seçilen yatağın dalgaları büyük">Tek yatak</button></span>`;
 
@@ -274,7 +511,7 @@ export function createHl7Panel(opts = {}) {
     <div class="h7-detail" data-view="detail">
       <section class="card">
         <div class="card-h">HL7 mesajları</div>
-        <div class="card-b"><div class="h7-list" id="h7List" role="listbox"></div></div>
+        <div class="card-b"><div class="h7-list" id="h7List" role="listbox" data-fill></div></div>
       </section>
       <section class="card">
         <div class="card-h row" style="justify-content:space-between">Ayrıntı
@@ -283,35 +520,35 @@ export function createHl7Panel(opts = {}) {
             <button data-tab="fields" title="Tüm segmentlerin dolu alanları ve bileşenleri (MSH-9, PV1-3.3 …)">Alanlar</button>
             <button data-tab="raw" title="Mesajın ham metni ve bu mesaja dönülecek onay (ACK)">Ham</button>
           </span></div>
-        <div class="card-b"><div class="h7-pane" id="h7Detail"></div></div>
+        <div class="card-b"><div class="h7-pane" id="h7Detail" data-fill></div></div>
       </section>
     </div>
     <section class="card" data-view="table">
       <div class="card-h h7-head"><span>HL7 · tüm mesajlar</span><span class="h7-status" id="h7TStatus"></span><span class="spacer"></span>${kindBar()}</div>
-      <div class="card-b"><div class="table-wrap h7-tablewrap" id="h7Table"></div></div>
+      <div class="card-b"><div class="table-wrap h7-tablewrap" id="h7Table" data-fill></div></div>
     </section>
     <section class="card" data-view="beds">
       <div class="card-h h7-head"><span>HL7 · yataklar</span><span class="h7-status" id="h7BStatus"></span><span class="spacer"></span>${kindBar()}</div>
       <div class="card-b">
-        <div class="table-wrap h7-tablewrap" id="h7Beds"></div>
+        <div class="table-wrap h7-tablewrap" id="h7Beds" data-fill></div>
         <p class="sm muted" style="margin:10px 0 0">Basınçlar sistolik/diyastolik (ortalama). Tansiyon (NIBP) yalnızca ölçüldüğünde ayrı mesajla gelir; son ölçüm, saatiyle birlikte yeni ölçüme kadar satırda kalır. Diğer değerler her mesajda yenilenir; mesajda gelmeyen değer silinir. Turuncu: referans aralığı dışında.</p>
       </div>
     </section>
     <div data-view="waves">
       <section class="card" id="h7WGrid">
         <div class="card-h h7-head"><span>Dalgalar · tüm yataklar</span><span class="h7-status" id="h7WCount"></span><span class="spacer"></span>${layoutBar()}</div>
-        <div class="card-b"><div class="h7-wscroll" id="h7WCards"></div></div>
+        <div class="card-b"><div class="h7-wscroll" id="h7WCards" data-fill></div></div>
       </section>
       <div class="h7-wsingle" id="h7WSingle">
         <section class="card">
           <div class="card-h">Dalga gönderenler</div>
-          <div class="card-b"><div class="h7-list" id="h7WList" role="listbox"></div></div>
+          <div class="card-b"><div class="h7-list" id="h7WList" role="listbox" data-fill></div></div>
         </section>
         <section class="card">
           <div class="card-h h7-head"><span>Dalga formları</span><span class="h7-status" id="h7WTitle"></span><span class="spacer"></span>${layoutBar()}</div>
           <div class="card-b">
-            <div class="h7-monitor" id="h7WBig"></div>
-            <p class="sm muted" style="margin:10px 0 0">Son 8 saniye, cihazın gönderdiği örnek hızında sağdan sola kayar; dikey ölçek otomatik. Cihaz dalgayı parça parça yollar (EKG 1 sn, ventilatör 0,4 sn); canlıda ~2 sn geriden, kesintisiz oynatılır. Dosyadan yüklenen kayıt gerçek hızında oynatılır. Yanındaki sayılar yatağın son ölçüm mesajından.</p>
+            <div class="h7-monitor" id="h7WBig" data-fill></div>
+            <p class="sm muted" style="margin:10px 0 0">Son 8 saniye, cihazın gönderdiği örnek hızında. Kaydırma: sağdan sola kayar. Tarama: monitördeki gibi soldan sağa yazılır; yalnız yeni kısım çizildiği için işlemciyi daha az yorar. Dikey ölçek otomatik. Cihaz dalgayı parça parça yollar (EKG 1 sn, ventilatör 0,4 sn); canlıda ~2 sn geriden, kesintisiz oynatılır. Dosyadan yüklenen kayıt gerçek hızında oynatılır. Yanındaki sayılar yatağın son ölçüm mesajından.</p>
           </div>
         </section>
       </div>
@@ -421,7 +658,11 @@ export function createHl7Panel(opts = {}) {
       let vals = vitals.get(m.bedKey);
       if (!vals) vitals.set(m.bedKey, (vals = new Map()));
       for (const o of m.observations) if (o.hasValue) vals.set(o.short, o.value);
-      waveBeds.get(m.bedKey)?.setValues(vals);
+      let latest = latestObs.get(m.bedKey);
+      if (!latest) latestObs.set(m.bedKey, (latest = new Map()));
+      for (const o of m.observations) if (o.hasValue && !o.isWave) latest.set(o.key, o);
+      const known = waveBeds.get(m.bedKey);
+      if (known) { known.setValues(vals); known.setParams(latest); }
       return;
     }
     if (m.isRepeat) return;
@@ -435,6 +676,8 @@ export function createHl7Panel(opts = {}) {
         bed.sourceIp = m.sourceIp; bed.kind = m.kind;
         waveBeds.set(m.bedKey, bed);
         bed.layoutChanged = true;
+        const lo = latestObs.get(m.bedKey);
+        if (lo) bed.setParams(lo);
       }
       waveBedBySource.set(m.source, bed);
       if (bed.title !== m.title) { bed.title = m.title; bed.layoutChanged = true; }
@@ -689,10 +932,19 @@ export function createHl7Panel(opts = {}) {
 
   // Dalgalar
   let gridViews = [], singleViews = [], gridSig = "", singleSig = "";
-  const chanRow = (ch, big) => big
-    ? `<div class="h7-wrow big"><div class="h7-wlab"><b style="color:${ch.color}">${esc(ch.name)}</b><div class="h7-winfo">${esc(ch.info)}</div><div class="h7-wnum" data-num>${esc(ch.numbers)}</div></div><canvas class="h7-wave"></canvas></div>`
-    : `<div class="h7-wrow"><div class="h7-wlab"><b style="color:${ch.color}">${esc(ch.short)}</b><div class="h7-wnum" data-num>${esc(ch.numbers)}</div></div><canvas class="h7-wave"></canvas></div>`;
-  const bedSig = (list) => list.map((b) => b.key + ":" + b.title + ":" + b.channels.map((c) => c.mnemonic).join(",")).join("|");
+  // Ayrıntılıda sayılar sağdaki değer panelinde: kanal satırında yalnız ad ve birim
+  const chanRow = (ch, big, det) => big
+    ? `<div class="h7-wrow big"><div class="h7-wlab"><b style="color:${ch.color}">${esc(ch.name)}</b><div class="h7-winfo">${esc(ch.info)}</div>${det ? "" : `<div class="h7-wnum" data-num>${esc(ch.numbers)}</div>`}</div><canvas class="h7-wave"></canvas></div>`
+    : det
+      ? `<div class="h7-wrow det"><div class="h7-wlab h7-ell"><b style="color:${ch.color}">${esc(ch.short)}</b><div class="h7-winfo h7-ell">${esc(ch.unit)}</div></div><canvas class="h7-wave"></canvas></div>`
+      : `<div class="h7-wrow"><div class="h7-wlab"><b style="color:${ch.color}">${esc(ch.short)}</b><div class="h7-wnum" data-num>${esc(ch.numbers)}</div></div><canvas class="h7-wave"></canvas></div>`;
+  const bedSig = (list) => cardMode + "#" + list.map((b) => b.key + ":" + b.title + ":" + b.channels.map((c) => c.mnemonic).join(",")).join("|");
+  /** Değer paneli yalnız içeriği değiştiyse yeniden yazılır. */
+  const setVals = (box, b) => { if (!box) return; const h = valuesHtml(b); if (box._h !== h) { box._h = h; box.innerHTML = h; } };
+  function markWaveSegs() {
+    $$("[data-wmode]", root).forEach((x) => x.setAttribute("aria-selected", String((x.dataset.wmode === "sweep") === waveSweep)));
+    $$("[data-wcard]", root).forEach((x) => x.setAttribute("aria-selected", String(x.dataset.wcard === cardMode)));
+  }
 
   function stopWaves() {
     for (const v of [...gridViews, ...singleViews]) v.detach();
@@ -707,6 +959,8 @@ export function createHl7Panel(opts = {}) {
     el.wGrid.hidden = layout !== "grid";
     el.wSingle.hidden = layout !== "single";
     $$("[data-layout]", root).forEach((b) => b.setAttribute("aria-selected", String(b.dataset.layout === layout)));
+    markWaveSegs();
+    const det = cardMode === "detailed";
     el.wCount.textContent = `${list.length} cihaz · karta tıklayınca büyük açılır`;
     if (layout === "grid") {
       for (const v of singleViews) v.detach();
@@ -721,12 +975,14 @@ export function createHl7Panel(opts = {}) {
           const groups = [];
           for (const b of list) { let g = groups.at(-1); if (!g || g.name !== b.group) groups.push((g = { name: b.group, beds: [] })); g.beds.push(b); }
           el.wCards.innerHTML = groups.map((g) => `<div class="h7-wgroup"><div class="h7-wgh">${esc(g.name)} <span class="muted">${g.beds.length}</span></div>
-            <div class="h7-wcards">${g.beds.map((b) => `<div class="h7-wcard" data-bed="${esc(b.key)}" title="Büyük aç (tek yatak)">
+            <div class="h7-wcards">${g.beds.map((b) => `<div class="h7-wcard${det ? " det" : ""}" data-bed="${esc(b.key)}" title="Büyük aç (tek yatak)">
               <div class="h7-wch"><span class="h7-ell"><b>${esc(b.title)}</b> <span class="h7-wpat">${esc(b.patient)}</span></span><span class="h7-wsub">${esc(b.sub)}</span></div>
-              ${b.channels.map((c) => chanRow(c, false)).join("")}</div>`).join("")}</div></div>`).join("");
+              ${det
+                ? `<div class="h7-wdet"><div>${b.channels.map((c) => chanRow(c, false, true)).join("")}</div><div class="h7-vals"></div></div>`
+                : b.channels.map((c) => chanRow(c, false)).join("")}</div>`).join("")}</div></div>`).join("");
           for (const b of list) {
             const card = el.wCards.querySelector(`[data-bed="${CSS.escape(b.key)}"]`);
-            $$("canvas", card).forEach((cv, i) => { const v = new WaveView(cv, b.channels[i], 6); v.attach(); gridViews.push(v); });
+            $$("canvas", card).forEach((cv, i) => { const v = new WaveView(cv, b.channels[i], det ? 8 : 6); v.attach(); gridViews.push(v); });
           }
         }
       }
@@ -735,6 +991,7 @@ export function createHl7Panel(opts = {}) {
         const card = el.wCards.querySelector(`[data-bed="${CSS.escape(b.key)}"]`);
         if (!card) continue;
         $$("[data-num]", card).forEach((n, i) => { const t = b.channels[i]?.numbers ?? ""; if (n.textContent !== t) n.textContent = t; });
+        if (det) setVals($(".h7-vals", card), b);
         const pat = $(".h7-wpat", card), sub = $(".h7-wsub", card);
         if (pat.textContent !== b.patient) pat.textContent = b.patient;
         if (sub.textContent !== b.sub) sub.textContent = b.sub;
@@ -756,12 +1013,15 @@ export function createHl7Panel(opts = {}) {
         for (const v of singleViews) v.detach();
         singleViews = [];
         const b = selectedWaveBed;
-        el.wBig.innerHTML = b ? b.channels.map((c) => chanRow(c, true)).join("") : "";
+        el.wBig.innerHTML = !b ? ""
+          : det ? `<div class="h7-wdet big"><div>${b.channels.map((c) => chanRow(c, true, true)).join("")}</div><div class="h7-vals"></div></div>`
+          : b.channels.map((c) => chanRow(c, true)).join("");
         if (b) $$("canvas", el.wBig).forEach((cv, i) => { const v = new WaveView(cv, b.channels[i], 8); v.attach(); singleViews.push(v); });
       }
       const b = selectedWaveBed;
       el.wTitle.innerHTML = b ? `<span style="color:var(--text)">${esc(b.title)}</span> ${esc(b.sub)}` : "";
       if (b) $$("[data-num]", el.wBig).forEach((n, i) => { const t = b.channels[i]?.numbers ?? ""; if (n.textContent !== t) n.textContent = t; });
+      if (b && det) setVals($(".h7-vals", el.wBig), b);
     }
   }
 
@@ -788,6 +1048,10 @@ export function createHl7Panel(opts = {}) {
   root.addEventListener("click", (e) => {
     const k = e.target.closest("[data-kind]");
     if (k) { kind = k.dataset.kind; storeSet("rbox.hl7.kind", kind); Object.assign(dirty, { table: true, beds: true }); lastBig = 0; renderStatus(); renderView(); return; }
+    const wm = e.target.closest("[data-wmode]");
+    if (wm) { setWaveSweep(wm.dataset.wmode === "sweep"); markWaveSegs(); return; }
+    const wc = e.target.closest("[data-wcard]");
+    if (wc) { cardMode = wc.dataset.wcard; storeSet("rbox.hl7.card", cardMode); gridSig = singleSig = ""; renderWaves(); return; }
     const lay = e.target.closest("[data-layout]");
     if (lay) { layout = lay.dataset.layout; storeSet("rbox.hl7.layout", layout); renderView(); return; }
     const t = e.target.closest("[data-tab]");
@@ -846,7 +1110,7 @@ export function createHl7Panel(opts = {}) {
     all = []; seen.clear(); next = 1; ackCount = 0; ackMap.clear(); selected = null;
     waveMessages = 0; skippedWaves = 0;
     resetBeds();
-    waveBeds.clear(); waveBedBySource.clear(); vitals.clear(); selectedWaveBed = null;
+    waveBeds.clear(); waveBedBySource.clear(); vitals.clear(); latestObs.clear(); selectedWaveBed = null;
     stopWaves();
     Object.assign(dirty, { list: true, detail: true, table: true, beds: true, waves: true });
     changed();

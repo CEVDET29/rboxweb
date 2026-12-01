@@ -42,7 +42,7 @@ export function createYbdb() {
   let passDirty = false;
   let selectedOda = null;          // seçili odanın id'si
   const closedOda = new Set(), closedYatak = new Set();   // katlanmış yoğun bakım grupları (odalar / yataklar tablosu)
-  let odaSearch = "", yatakSearch = "", sadeceBos = false;
+  let odaSearch = "", yatakSearch = "";
   let sortOda = { key: null, dir: 1 }, sortYatak = { key: null, dir: 1 };
   let cfg = { server: "", user: "RasyoUser", remember: false, hasPass: false };
   let excelYatak = new Map();      // ortak cihaz listesi (Excel): yatak ID anahtarı → o ID'li satırların IP'leri
@@ -94,7 +94,7 @@ export function createYbdb() {
     </section>
 
     <div class="ybdb-grid">
-      <section class="card">
+      <section class="card" data-fill>
         <div class="card-h row" style="justify-content:space-between">ODALAR <span class="sm muted" style="text-transform:none;letter-spacing:0;font-weight:500" id="yOdaCount">Bağlandıktan sonra listelenir</span></div>
         <div class="card-b row" style="padding-bottom:8px;flex-wrap:nowrap"><input type="search" id="yOdaSearch" placeholder="Oda ara: ad, bölüm, ID…" style="flex:1;min-width:0">
           <button class="btn ib" id="yToggleGroups" title="Tüm yoğun bakımları daralt / genişlet (iki tabloda)">${ICONS.chevrons}</button></div>
@@ -103,13 +103,12 @@ export function createYbdb() {
           <thead><tr id="yOdaHead"></tr></thead><tbody id="yOdaBody"></tbody></table></div>
       </section>
 
-      <section class="card">
+      <section class="card" data-fill>
         <div class="card-h row" style="justify-content:space-between"><span id="yYatakTitle">YATAKLAR · TÜMÜ</span>
           <span class="row tight" style="text-transform:none;letter-spacing:0;font-weight:500"><span class="sm muted" id="yYatakOzet">Bağlandıktan sonra listelenir</span>
           <button class="btn" id="yAll" hidden style="height:28px">Tüm odaları göster</button></span></div>
         <div class="card-b row" style="padding-bottom:8px">
           <input type="search" id="yYatakSearch" placeholder="Yatak ara: hasta, yatak, oda…  (Ctrl+F)" style="width:340px;max-width:100%">
-          <label class="chk"><input type="checkbox" id="yBosOnly"> Sadece boş yataklar</label>
           <label class="chk" title="Yatak ID'si cihaz listesinde (Excel) olan yatakların Yatak ID'si yeşil etiketle gösterilir"><input type="checkbox" id="yXlCompare"> Excel ile karşılaştır</label>
           <label class="chk" title="Yatak ile Yatak ID arasında, cihaz listesinde (Excel) aynı yatak ID'ye denk gelen satırın IP adresi"><input type="checkbox" id="yXlIp"> Excel IP'sini göster</label>
         </div>
@@ -127,7 +126,7 @@ export function createYbdb() {
     summary: q("ySummary"), legend: q("yLegend"),
     odaCount: q("yOdaCount"), odaSearch: q("yOdaSearch"), odaHead: q("yOdaHead"), odaBody: q("yOdaBody"),
     title: q("yYatakTitle"), ozet: q("yYatakOzet"), all: q("yAll"), yatakSearch: q("yYatakSearch"),
-    bosOnly: q("yBosOnly"), xlCompare: q("yXlCompare"), xlIp: q("yXlIp"), yatakWrap: q("yYatakWrap"), yatakHead: null, yatakBody: null,
+    xlCompare: q("yXlCompare"), xlIp: q("yXlIp"), yatakWrap: q("yYatakWrap"), yatakHead: null, yatakBody: null,
   };
 
   // ── Cihazlar sekmesi (dbo.Cihaz: ekle / güncelle / sil) ─────────
@@ -243,7 +242,6 @@ export function createYbdb() {
     const s = tr(yatakSearch.trim());
     let list = data.yataklar.filter((y) =>
       (selectedOda == null || y.odaId === selectedOda) &&
-      (!sadeceBos || y.hastaId == null) &&
       (!s || [y.hastaAdi, y.hastaId, y.yatakAdi, y.odaAdi, y.bolumAdi, xlIp ? xlInfo(y).ip : ""].some((v) => tr(v).includes(s))));
     const c = yatakCols().find((x) => x.key === sortYatak.key);
     if (c) list = [...list].sort((a, b) => sortCompare(c.val(a), c.val(b), sortYatak.dir));
@@ -421,7 +419,6 @@ export function createYbdb() {
 
   el.odaSearch.addEventListener("input", debounce(() => { odaSearch = el.odaSearch.value; renderOdalar(); }, 120));
   el.yatakSearch.addEventListener("input", debounce(() => { yatakSearch = el.yatakSearch.value; renderYataklar(); }, 120));
-  el.bosOnly.addEventListener("change", () => { sadeceBos = el.bosOnly.checked; renderYataklar(); });
   el.xlCompare.checked = xlCompare; el.xlIp.checked = xlIp;
   el.xlCompare.addEventListener("change", () => { xlCompare = el.xlCompare.checked; storeSet("rbox.ybdb.xlCompare", xlCompare ? "1" : "0"); renderYataklar(); });
   el.xlIp.addEventListener("change", () => {

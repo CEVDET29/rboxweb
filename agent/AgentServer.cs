@@ -172,6 +172,7 @@ namespace RboxAgent
                     {
                         ping.CheckSsh, ping.CheckSshBanner, ping.CheckMac, ping.CheckVendor, ping.SshMacFallback, ping.CheckBedId,
                         ping.Concurrency, ping.PingTimeoutMs, ping.TcpTimeoutMs, ping.SshTimeoutMs, ping.MonitorIntervalMin,
+                        ping.NotifyOnChange,
                         oui = OuiLookup.SourceDescription,
                     });
                     return;
@@ -186,6 +187,7 @@ namespace RboxAgent
                     if (b.SshMacFallback is bool a4) ping.SshMacFallback = a4;
                     if (b.CheckBedId is bool a6) ping.CheckBedId = a6;
                     if (b.MonitorIntervalMin is int mi) ping.MonitorIntervalMin = Math.Clamp(mi, 1, 120);
+                    if (b.NotifyOnChange is bool nc) ping.NotifyOnChange = nc;
                     DataStore.Save();
                     await Reply(res, new { ok = true });
                     return;
@@ -467,6 +469,15 @@ namespace RboxAgent
                     return;
                 }
 
+                // TCP "Hasta listesi": yataklar, yatan hasta ve bölüm / oda (WPF HbListViewModel ile aynı sorgu, salt okunur)
+                case ("GET", "/api/tcp/hblist/beds"):
+                {
+                    if (YbdbService.ConnectionString is not { } cs) { await Reply(res, new { error = "YBDB'ye bağlı değil." }, 409); return; }
+                    try { await Reply(res, await HbListRepository.ReadAsync(cs)); }
+                    catch (Exception ex) { await Reply(res, new { error = YbdbRepository.FriendlyError(ex) }, 422); }
+                    return;
+                }
+
                 case ("POST", "/api/control/patients/older"):
                 {
                     if (YbdbService.ConnectionString is not { } cs) { await Reply(res, new { error = "YBDB'ye bağlı değil." }, 409); return; }
@@ -481,6 +492,20 @@ namespace RboxAgent
                 }
 
                 // TTY ekranı: okuma / tuş gönderme / kapatma (cihaz başına açık tutulan SSH; 30 sn boşta kalınca kapanır)
+                // USB aygıtları penceresi (WPF UsbWindow): liste sudo'suz, unbind / bind / sıfırla sudo ile. Kilit dışı.
+                case ("POST", "/api/control/usb/list"):
+                case ("POST", "/api/control/usb/action"):
+                {
+                    bool isAction = path.EndsWith("/action");
+                    CtlUsbRequest? u;
+                    try { u = await Body<CtlUsbRequest>(req); }
+                    catch { await Reply(res, new { error = "Geçersiz istek." }, 400); return; }
+                    if (u == null || !UsbService.IsValid(u, isAction)) { await Reply(res, new { error = "Geçersiz istek." }, 400); return; }
+                    if (UpdateService.Credentials() == null) { await Reply(res, new { error = "SSH kullanıcı adı ve şifre girin (üst banttaki SSH düğmesi)." }, 422); return; }
+                    await Reply(res, isAction ? await UsbService.ActionAsync(u) : await UsbService.ListAsync(u));
+                    return;
+                }
+
                 case ("POST", "/api/control/tty/read"):
                 case ("POST", "/api/control/tty/send"):
                 case ("POST", "/api/control/tty/close"):
@@ -729,6 +754,144 @@ namespace RboxAgent
                     return;
                 }
 
+                // ── Ping araçları: yatak ID yazma, JsonSettings, yedekler, geçmiş, toplu komut, YBDB karşılaştırma ──
+                case ("POST", "/api/ping/bed/fix"):
+                {
+                    var b = await Body<BedFixIn>(req);
+                    if (DeviceIp(b.Ip) is not { } ip || b.BedId <= 0) { await Reply(res, new { ok = false, error = "Geçersiz IP ya da yatak ID." }, 400); return; }
+                    try
+                    {
+                        var (old, now) = await DeviceSsh.SetBedIdAsync(ip, b.BedId);
+                        await Reply(res, new { ok = true, old, now });
+                    }
+                    catch (Exception ex) { await Reply(res, new { ok = false, error = ex.Message }, 422); }
+                    return;
+                }
+
+                case ("POST", "/api/ping/file"):
+                {
+                    var b = await Body<IpPathIn>(req);
+                    string file = string.IsNullOrWhiteSpace(b.Path) ? DeviceSsh.JsonSettingsPath : b.Path.Trim();
+                    if (DeviceIp(b.Ip) is not { } ip || !DeviceSsh.IsAllowedPath(file)) { await Reply(res, new { ok = false, error = "Bu dosya okunamaz." }, 400); return; }
+                    try { await Reply(res, new { ok = true, path = file, text = await DeviceSsh.ReadFileAsync(ip, file) }); }
+                    catch (Exception ex) { await Reply(res, new { ok = false, error = ex.Message }, 422); }
+                    return;
+                }
+
+                case ("POST", "/api/ping/backups"):
+                {
+                    var b = await Body<IpIn>(req);
+                    if (DeviceIp(b.Ip) is not { } ip) { await Reply(res, new { ok = false, error = "Geçersiz IP." }, 400); return; }
+                    try { await Reply(res, new { ok = true, items = await DeviceSsh.ListBackupsAsync(ip) }); }
+                    catch (Exception ex) { await Reply(res, new { ok = false, error = ex.Message }, 422); }
+                    return;
+                }
+
+                case ("POST", "/api/ping/backups/restore"):
+                {
+                    var b = await Body<IpPathIn>(req);
+                    if (DeviceIp(b.Ip) is not { } ip || !DeviceSsh.IsAllowedPath(b.Path ?? "", backupOnly: true)) { await Reply(res, new { ok = false, error = "Geçersiz yedek yolu." }, 400); return; }
+                    try { await DeviceSsh.RestoreBackupAsync(ip, b.Path!); await Reply(res, new { ok = true }); }
+                    catch (Exception ex) { await Reply(res, new { ok = false, error = ex.Message }, 422); }
+                    return;
+                }
+
+                case ("POST", "/api/ping/history"):
+                {
+                    var b = await Body<IpIn>(req);
+                    var recs = DeviceHistory.Load(b.Ip ?? "");
+                    await Reply(res, new
+                    {
+                        folder = DeviceHistory.Folder,
+                        summary = DeviceHistory.Summarize(recs),
+                        records = recs.Select(r => new { time = r.TimeText, r.PingOk, r.PingMs, r.BedId, r.Problem, r.Status }),
+                    });
+                    return;
+                }
+
+                case ("POST", "/api/ping/history/summary"):
+                {
+                    var b = await Body<IpsIn>(req);
+                    var map = new Dictionary<string, HistorySummary>();
+                    foreach (var ip in b.Ips.Distinct().Take(2000)) map[ip] = DeviceHistory.Summarize(DeviceHistory.Load(ip));
+                    await Reply(res, map);
+                    return;
+                }
+
+                case ("GET", "/api/ping/ybdb"):
+                {
+                    // Tutarlılık raporu: YBDB yatakları ve cihaz kayıtları (bağlı değilse connected=false)
+                    if (YbdbService.ConnectionString is not { } cs) { await Reply(res, new { connected = false }); return; }
+                    try
+                    {
+                        var repo = new YbdbRepository(cs);
+                        var beds = await repo.GetYataklarAsync();
+                        var devs = await repo.GetCihazlarAsync();
+                        static string S(System.Data.DataRow r, string c) => Convert.ToString(r[c])?.Trim() ?? "";
+                        await Reply(res, new
+                        {
+                            connected = true,
+                            beds = beds.Rows.Cast<System.Data.DataRow>().Select(r => new { yatakId = S(r, "YatakId"), oda = S(r, "OdaAdi"), yatak = S(r, "YatakAdi") }),
+                            devices = devs.Rows.Cast<System.Data.DataRow>().Select(r => new { yatakId = S(r, "YatakId"), adi = S(r, "Adi") }),
+                        });
+                    }
+                    catch (Exception ex) { await Reply(res, new { connected = true, error = YbdbRepository.FriendlyError(ex) }); }
+                    return;
+                }
+
+                case ("POST", "/api/ping/bulk"):
+                {
+                    // Toplu SSH komutu: cihaz başına bir sonuç satırı akar (en fazla 4 cihaz aynı anda)
+                    var b = await Body<BulkIn>(req);
+                    string command = (b.Command ?? "").Trim();
+                    if (command.Length == 0 || b.Targets.Count == 0) { await Reply(res, new { error = "Komut ya da cihaz yok." }, 400); return; }
+                    int timeout = Math.Clamp(b.TimeoutSeconds, 3, 600);
+                    res.StatusCode = 200;
+                    res.ContentType = "application/x-ndjson; charset=utf-8";
+                    res.SendChunked = true;
+                    var stream = res.OutputStream;
+                    using var cts = new CancellationTokenSource();
+                    var emitLock = new SemaphoreSlim(1, 1);
+
+                    async Task Emit(object o)
+                    {
+                        await emitLock.WaitAsync();
+                        try
+                        {
+                            byte[] line = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(o, Json) + "\n");
+                            await stream.WriteAsync(line);
+                            await stream.FlushAsync();
+                        }
+                        catch { cts.Cancel(); }          // sayfa kapandı / iptal edildi
+                        finally { emitLock.Release(); }
+                    }
+
+                    try
+                    {
+                        using var gate = new SemaphoreSlim(4);
+                        await Task.WhenAll(b.Targets.Select(async t =>
+                        {
+                            try
+                            {
+                                await gate.WaitAsync(cts.Token);
+                                try
+                                {
+                                    await Emit(new { type = "running", id = t.Id });
+                                    var r = DeviceIp(t.Ip) is { } ip
+                                        ? await DeviceSsh.RunAsync(ip, command, b.Sudo, timeout, cts.Token)
+                                        : new CommandResult(-1, "", "Geçersiz IP");
+                                    await Emit(new { type = "item", id = t.Id, exitCode = r.ExitCode, output = r.Output, error = r.Error });
+                                }
+                                finally { gate.Release(); }
+                            }
+                            catch (OperationCanceledException) { }
+                        }));
+                        await Emit(new { type = "done" });
+                    }
+                    finally { try { res.Close(); } catch { } }
+                    return;
+                }
+
                 // ── Sürekli ping ("ping ip -t" sekmeleri) ─────────────────────
                 case ("POST", "/api/ping/live/start"):
                 {
@@ -842,7 +1005,25 @@ namespace RboxAgent
             public bool? SshMacFallback { get; set; }
             public bool? CheckBedId { get; set; }
             public int? MonitorIntervalMin { get; set; }
+            public bool? NotifyOnChange { get; set; }
         }
+
+        private sealed class BedFixIn { public string? Ip { get; set; } public int BedId { get; set; } }
+        private sealed class IpPathIn { public string? Ip { get; set; } public string? Path { get; set; } }
+        private sealed class IpsIn { public List<string> Ips { get; set; } = new(); }
+        private sealed class BulkIn
+        {
+            public List<BulkTarget> Targets { get; set; } = new();
+            public string? Command { get; set; }
+            public bool Sudo { get; set; }
+            public int TimeoutSeconds { get; set; } = 30;
+        }
+        private sealed class BulkTarget { public int Id { get; set; } public string? Ip { get; set; } }
+
+        /// <summary>Cihaz işlemlerinde IP: yalnızca geçerli IPv4 (komut / dosya adına başka bir şey girmesin).</summary>
+        private static string? DeviceIp(string? ip) =>
+            System.Net.IPAddress.TryParse((ip ?? "").Trim(), out var a) && a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+                ? a.ToString() : null;
 
         // ── Güvenlik ─────────────────────────────────────────────────────────
 

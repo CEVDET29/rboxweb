@@ -3,6 +3,117 @@
 Sürüm numarası ajanın csproj `<Version>` değeridir; arayüzde ajan rozetinde görünür.
 Bu dosya 0.22.2 ile başlatıldı; önceki sürümlerin notları kayıtlı değildir.
 
+## 0.33.1 — 2026-12-01
+- **Sayfalar ekranı tam doldurur:** Cihaz Güncelleme (Toplu güncelleme ve Tek cihaz), YBDB (Odalar/Yataklar
+  ve Cihazlar) ve TCP Dinleyici (Metin, JSON, HL7 Mesajlar/Tablo/Yataklar/Dalgalar, Hasta listesi) artık
+  pencerenin altına kadar uzanır; yan yana paneller aynı hizada biter. Yükseklik sabit ofset yerine ölçülerek
+  hesaplanır; pencere boyutu, tam ekran, yakınlaştırma ya da satır kaydırması değişince kendiliğinden ayarlanır.
+  Sayfanın altındaki boşluk 40px'ten 16px'e indi.
+
+## 0.33.0 — 2026-11-30
+Ping Kontrol araçları (karşılığı olan WPF sürümleri: 1.71.0–1.72.1).
+- **AÇIKLAMA sütunu:** yatak ID okunamadıysa nedeni yazar.
+- Yatak ID okuma hataları ayrıntılı:
+  - dosya yok / okuma izni yok / boş;
+  - YatakId anahtarı yok, boş, null ya da sayı değil;
+  - SSH şifresi, zaman aşımı, kopan bağlantı.
+- Satır menüsü (⋯ düğmesi ya da sağ tık):
+  - **Yatak ID'yi düzelt:** Excel'deki ID cihaza yazılır; eski JsonSettings.json yedeklenir.
+  - **JsonSettings.json'u göster.**
+  - **Yedekler:** `.bak` yedeklerini göster ve geri yükle; o anki dosya önce yedeklenir.
+  - **Geçmiş:** son görülme, 24 saat / 7 gün çalışma oranı, kesintiler, kontrol listesi.
+- Araç çubuğu:
+  - **Yatak ID'leri düzelt:** işaretli satırlarda toplu, en fazla 4 cihaz aynı anda.
+  - **Sorunluları Cihaz Güncelleme'ye gönder:** yalnızca onlar işaretlenir.
+  - **Tutarlılık raporu:** Excel, cihaz ve YBDB karşılaştırılır; CSV olarak alınabilir.
+  - **Toplu komut:** SSH ile, isteğe bağlı sudo, hazır komutlar.
+  - **Servis raporu:** HTML dosyası; tarayıcıda Yazdır → PDF.
+- **Değişince bildir:** izleme modunda değişiklik olunca tarayıcı bildirimi gösterilir; izin yoksa sayfa içi uyarı.
+  - Bildirilen değişiklikler: cihaz düştü / geri geldi, yatak ID değişti, MAC uyuşmazlığı, SSH kapandı.
+- Ajan:
+  - Her taramayı cihaz geçmişine yazar: `%AppData%\RboxAgent\history\<ip>.csv`, 512 KB'ı aşınca son 30 gün tutulur.
+  - Yeni uç noktalar: `/api/ping/bed/fix`, `/api/ping/file`, `/api/ping/backups[/restore]`, `/api/ping/history[/summary]`, `GET /api/ping/ybdb`, `/api/ping/bulk` (ndjson).
+  - Dosya okuma ve geri yükleme yalnızca güncellemenin yedeklediği 4 dosya ve onların `.bak.<sayı>` yedekleriyle sınırlı.
+  - IP yalnızca IPv4 kabul edilir.
+
+## 0.32.0 — 2026-11-28
+WPF ile eşitleme, 4. aşama: USB aygıtları penceresi (WPF UsbWindow).
+- Cihaz Kontrol: kartın USB karesine tıklayınca **USB aygıtları** paneli açılır.
+  - Sütunlar: port, kaynak (HARİCİ / kart içi), aygıt, VID:PID, ağ arayüzü ve IP, durum.
+  - Durum sarı olur: sürücü ayrılmışsa ya da hub portunda aşırı akım sayacı varsa.
+  - Panel taşınabilir, boyutlandırılabilir; Esc ile kapanır.
+- İşlemler (her biri onay sorar):
+  - **Unbind:** sürücüyü ayırır.
+  - **Bind:** sürücüyü yeniden bağlar.
+  - **Sıfırla:** unbind, 5 sn bekleme, bind. Cihazda arka planda çalışır; SSH bağlantısı kopsa da tamamlanır.
+- Korumalar:
+  - SSH bağlantısının geçtiği aygıt ve hub'lar unbind edilemez.
+  - Bu kural ajanda, cihaz üzerinde bir kez daha denetlenir.
+- Hub düğmesi kartın içindeki hub'ları (kök hub dahil) gösterir ya da gizler; seçim hatırlanır.
+- Panel kapanınca kart yeniden okunur.
+- Ajan: `POST /api/control/usb/list` (sudo'suz) ve `POST /api/control/usb/action` (unbind / bind / reset, sudo) eklendi.
+  - Aygıt adı biçimi denetlenir; geçersiz istek 400 döner.
+
+## 0.31.0 — 2026-11-28
+WPF ile eşitleme, 3. aşama. Karşılığı olan WPF sürümleri: 1.69.0–1.69.11.
+- TCP: yeni **Hasta listesi** görünümü. Gelen `"Type": "HB_LIST"` JSON'larındaki her yatak bir satır olur.
+  - Görünüm kapalıyken de arka planda güncellenir.
+  - Sütunlar: yatak ID / adı, hasta ID / adı, IP, HR, PR, SpO₂, Temp1/2, NIBP, IBP, RR, EKG / Pleth / Art / Resp, HB monitör markası, son veri.
+- YBDB bağlıysa hasta, yatak adı, oda ve bölüm dakikada bir ajandan okunur.
+  - Satırlar odaya göre gruplanır; gruplar daraltılabilir.
+  - Veri gelmeyen dolu yataklar turuncu "veri yok" satırı olarak listelenir (gizlenebilir).
+- Excel cihaz listesiyle eşleşme tikleri: yatak ID, yatak adı ve IP.
+- Durum noktası: yeşil (veri geliyor), sarı (10 sn'dir gelmiyor), gri (zaman aşımı, 1–10 dk seçilebilir).
+- Dalgalar açılırsa hücrede tarama dalgası çizilir:
+  - HB_LIST gerçek dalga gönderiyorsa o çizilir.
+  - Göndermiyorsa son HR / PR / RR'ye göre soluk ve ince bir temsili şekil çizilir.
+- Yatak ID, yatak adı ve hasta ID'ye göre sıralama; tablo sekmeyle ayrılmış olarak kopyalanır.
+- "İsimleri gizle" Cihaz Kontrol ile ortaktır; birinde değişince ötekine de yansır.
+- Dinleme durunca "son veri" sayacı ve dalgalar durur; yeniden başlayınca durdurulan süre yaşa eklenmez.
+- Ajan: `GET /api/tcp/hblist/beds` eklendi (YBDB'den salt okunur yatak / hasta listesi).
+- Ajan: Excel okuyucusu HB monitör marka ve model sütunlarını da okur.
+
+## 0.30.0 — 2026-11-28
+WPF ile eşitleme, 2. aşama (yalnızca site). Karşılığı olan WPF sürümleri: 1.68.0, 1.68.1 ve 1.69.x.
+- HL7 Dalgalar: çizim modu seçilebilir (seçim hatırlanır):
+  - **Kaydırma:** dalga sağdan sola kayar.
+  - **Tarama** (varsayılan): monitördeki gibi soldan sağa yazılır; yazma başının önündeki boşluk eski taramayı siler. Her karede yalnız yeni sütunlar çizilir, işlemciyi daha az yorar.
+- HL7 Dalgalar: **Sade / Ayrıntılı** kart seçimi; tüm yataklarda ve tek yatakta aynı.
+  - Ayrıntılı kart tam genişliktedir. Solda dalgalar, sağda dalga olmayan bütün son ölçümler yer alır.
+  - Ana değerler büyük kutularda: monitörde HR, SpO₂, NIBP …; ventilatörde Ppeak, PEEP, VTe …
+  - Diğer değerler başlıklı gruplardadır (RİTİM, BASINÇ, HACİM, SOLUNUM …). Ventilatör ayarları ayrı **AYARLAR** bölümündedir.
+  - Sınır dışı değerler turuncu ya da kırmızıdır.
+
+## 0.29.0 — 2026-11-28
+WPF ile eşitleme, 1. aşama (ajan + site). Karşılığı olan WPF sürümleri: 1.64.0, 1.66.0, 1.67.0, 1.67.1, 1.68.5, 1.69.10, 1.70.2 ve 1.70.4.
+- Cihaz Kontrol, USB:
+  - **Aşırı akım** algılanır (`over_current_count` 0,5 sn arayla iki kez okunur). Aşırı akım varsa USB kutucuğu kırmızı olur; hangi portta kaç kez olduğu ipucunda görünür.
+  - USB sayısı artık seri olmayan aygıtları da sayar (HID, ağ vb.). İpucunda iki grup var: "USB seri aygıtlar" ve "Diğer USB aygıtları". Kartın kendi USB hub ve ağ yongaları sayılmaz.
+- Cihaz Kontrol, güç: `vcgencmd get_throttled` okunur. Düşük voltaj, hız düşürme veya sıcaklık sınırı varsa kartın üst satırında rozet çıkar; ayrıntı ipucunda.
+- Cihaz Kontrol, ağ:
+  - IP satırında adresin kaynağını gösteren rozet var: **DHCP** (kalan kira süresiyle) veya **statik** (dhcpcd.conf satırıyla).
+  - Yapılandırma ile arayüz uyuşmuyorsa rozet uyarı renginde olur.
+- Cihaz Kontrol, filtre menüsü (11 seçenek): kapalı / ulaşılamayan, SerialWorker çalışmayan, herhangi bir servisi kapalı olan, USB aşırı akım, sıcaklık ≥ 60 °C, güç / voltaj sorunu, HDMI uyarısı vb. Yanında temizle düğmesi var.
+- Cihaz Kontrol, liste görünümü:
+  - Yeni **HASTA** sütunu; "İsimleri gizle" açıksa ad maskelenir.
+  - Yatak / oda sütunu 190 px sabit. Hasta adı yatak adının hemen yanında durur, boş yeri HASTA sütunu doldurur, böylece tam ekranda IP'ye yapışmaz.
+- Cihaz Güncelleme: 4 yeni simge düğmesi:
+  - IP → wlan0 kopyala
+  - IP → eth0 kopyala
+  - wlan0 temizle
+  - eth0 temizle
+  
+  Düğmeler işaretli satırlara uygulanır; işaretli satır yoksa tümüne.
+- YBDB: "Sadece boş yataklar" seçeneği kaldırıldı.
+- TCP:
+  - Cihaz listesini gizle / göster düğmesi (seçim hatırlanır).
+  - Ajan HL7 çerçevelemesini (MLLP / satır sonu) WPF ile aynı şekilde ayırır.
+- HL7: Türkçe parametre adları ve birimler WPF ile eşitlendi (Ppeak, Kilo, ayar değerleri vb.).
+
+## 0.28.0 — 2026-11-28
+WPF 1.70.3 ile aynı (ajan + site).
+- Cihaz Kontrol: eth0 başlığının yanında bağlantı uyarısı. Ajan eth0'ın kablo sinyalini de okur (`/sys/class/net/eth0/carrier`). Sinyal yoksa "kablo takılı değil", okunamıyor ve arayüz kapalıysa "bağlı değil", kablo takılı ama adres yoksa "IP yok" (uyarı renginde; açıklama üzerine gelince).
+
 ## 0.27.0 — 2026-11-16
 WPF 1.62.0, 1.63.1 ve 1.63.2 ile aynı (yalnızca site).
 - Tüm tablolarda **itmeli sütun boyutlandırma**: iki sütun arasındaki çizgi sola çekilince sağdaki sütun genişler; yer önce esnek sütundan (ör. Hasta, ADİ), sonra çizgiye en yakın sütunlardan alınır, hiçbir sütun kaybolmaz (en az 36 px). Sağa çekince soldaki sütun genişler; yer sağdaki sütunlardan alınır, yetmezse tablo yatay kayar. Çizgiye çift tıklama sütunu içeriğine göre boyutlandırır.

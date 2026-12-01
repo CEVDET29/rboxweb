@@ -474,6 +474,21 @@ export default {
           "short": "Pace çalışmama"
         },
         {
+          "code": "298",
+          "name": "Kuplet hızı",
+          "short": "Kuplet"
+        },
+        {
+          "code": "299",
+          "name": "Kaçırılan atım hızı (ritim)",
+          "short": "Kaçırılan atım"
+        },
+        {
+          "code": "302",
+          "name": "PVC R-on-T hızı",
+          "short": "PVC R-on-T"
+        },
+        {
           "code": "838",
           "name": "Cihaz adı",
           "short": "Cihaz"
@@ -592,6 +607,26 @@ export default {
           "code": "30002",
           "name": "Cihaz mod durumu",
           "short": "Mod durumu"
+        },
+        {
+          "code": "510",
+          "name": "Toplam solunum işi",
+          "short": "WOB top."
+        },
+        {
+          "code": "20104",
+          "name": "Apne ventilasyonu",
+          "short": "Apne vent."
+        },
+        {
+          "code": "20020",
+          "name": "SIMV solunum sayısı (ayar)",
+          "short": "fSIMV ayar"
+        },
+        {
+          "code": "20111",
+          "name": "Ekspirasyon yüzdesi (ayar)",
+          "short": "Eksp. % ayar"
         }
       ],
       "devices": [
@@ -640,6 +675,9 @@ export default {
         "MNDRY_VENT_MODE_PCV": "PCV",
         "MNDRY_VENT_MODE_SIMV_VC": "SIMV-VC",
         "MNDRY_VENT_MODE_SIMV_PC": "SIMV-PC",
+        "MNDRY_VENT_MODE_SIMVPC": "SIMV-PC",
+        "MNDRY_VENT_MODE_SIMVVC": "SIMV-VC",
+        "MNDRY_VENT_MODE_VACV": "V-A/C",
         "MNDRY_ON": "Açık",
         "MNDRY_OFF": "Kapalı",
         "MNDRY_APNEA_CONTROL_TYPE_PRESSURE": "Basınç",

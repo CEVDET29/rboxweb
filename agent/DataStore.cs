@@ -150,5 +150,7 @@ namespace RboxAgent
         public int TcpTimeoutMs { get; set; } = 1000;
         public int SshTimeoutMs { get; set; } = 2500;
         public int MonitorIntervalMin { get; set; } = 5;
+        /// <summary>İzleme modunda değişiklik olunca tarayıcı bildirimi (WPF "Değişince bildir").</summary>
+        public bool NotifyOnChange { get; set; } = true;
     }
 }

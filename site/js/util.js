@@ -205,6 +205,8 @@ export const ICONS = {
   wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.6 16a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19.3" r="1" fill="currentColor"/></svg>',
   folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   xmark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>',
+  filter: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 5h16l-6 7.5V19l-4-2v-4.5z"/></svg>',
+  ethernet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 8h16v10H4z"/><path d="M9 8V5h6v3"/><path d="M8 18v-3M11 18v-3M14 18v-3M17 18v-3"/></svg>',
   warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5L2.5 20h19z"/><path d="M12 10v4.5M12 17.3v.2"/></svg>',
   list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8.5 6h12M8.5 12h12M8.5 18h12"/><path d="M3.8 6h.4M3.8 12h.4M3.8 18h.4" stroke-width="2.8"/></svg>',
   eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 20L20 4"/></svg>',
@@ -212,6 +214,7 @@ export const ICONS = {
   timer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v4.5h-4.5"/><path d="M12 8v4l2.5 2"/></svg>',
   pause: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>',
   eraser: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20H8.5L4 15.5a2 2 0 0 1 0-2.8L13.2 3.5a2 2 0 0 1 2.8 0l4.5 4.5a2 2 0 0 1 0 2.8L11 20"/><path d="M9 9l6.5 6.5"/></svg>',
+  pulse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h4l2.5-6 4 13 3-9 1.5 2H22"/></svg>',
   user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>',
 };
 
@@ -316,6 +319,52 @@ function pushWidths(S, mins, b, dx, flex) {
     w[b] += dx;
   }
   return w;
+}
+
+let fillOn = false, fillRaf = 0, fillTmr = 0;
+/** data-fill işaretli öğelerin yüksekliğini sayfa pencerenin altına tam oturacak şekilde ayarlar.
+ *  data-fill="1400" → pencere 1400px'ten darsa dokunmaz (alt alta dizilen yerleşimler için). */
+export function refill() {
+  if (fillRaf) return;
+  // Arka plandaki sekmede rAF durur; zamanlayıcı yedeği sayfa görünmezken de yerleşimi günceller
+  const run = () => { cancelAnimationFrame(fillRaf); clearTimeout(fillTmr); fillRaf = 0; fillNow(); };
+  fillRaf = requestAnimationFrame(run);
+  fillTmr = setTimeout(run, 100);
+}
+export function installFill() {
+  if (fillOn) return;
+  fillOn = true;
+  addEventListener("resize", refill);
+  const ro = new ResizeObserver(refill);
+  ro.observe(document.body);
+  ro.observe(document.querySelector("main"));          // body en az 100vh: içerik kısalınca body değişmez, main değişir
+  new MutationObserver(refill).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  new MutationObserver(refill).observe(document.getElementById("view"), { childList: true });
+  refill();
+}
+function fillNow() {
+  const main = document.querySelector("main");
+  if (!main) return;
+  const sx = scrollX, sy = scrollY;
+  const mainBottom = () => main.getBoundingClientRect().bottom + parseFloat(getComputedStyle(main).marginBottom || 0);
+  // Yan yana iki öğe birbirinin satır yüksekliğini etkiler: ikinci geçiş ilkini son duruma oturtur
+  const els = [...document.querySelectorAll("[data-fill]")];
+  for (const el of els.length > 1 ? [...els, ...els] : els) {
+    if (!el.offsetParent) continue;
+    if (innerWidth < (+el.dataset.fill || 0)) { el.style.height = el.style.maxHeight = ""; continue; }
+    const scrollers = [el, ...el.querySelectorAll(".table-wrap, .logbox, .tcp-con")].map((s) => [s, s.scrollTop]);
+    const h = el.getBoundingClientRect().height;
+    el.style.maxHeight = "none";
+    el.style.height = h + "px";
+    const gap = innerHeight - mainBottom();          // + boşluk, − taşma
+    const b0 = mainBottom();
+    el.style.height = (h + 4000) + "px";
+    const grow = mainBottom() - b0;                   // öğe 4000 uzayınca sayfa ne kadar uzadı
+    const nh = Math.max(160, Math.round(h + 4000 - grow + gap));
+    el.style.height = (Math.abs(nh - h) < 2 ? h : nh) + "px";
+    scrollers.forEach(([s, t]) => { s.scrollTop = t; });
+  }
+  if (scrollX !== sx || scrollY !== sy) scrollTo(sx, sy);
 }
 
 let colResizeOn = false;

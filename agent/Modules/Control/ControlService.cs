@@ -90,9 +90,16 @@ namespace RboxAgent.Modules.Control
             "df -Pm / | awk 'NR==2{print \"DISK=\"$3\"/\"$2}'; " +
             "echo \"LOAD=$(cut -d' ' -f1 /proc/loadavg)\"; " +
             // İşlemci kullanımı: /proc/stat iki kez (0,5 sn arayla); "toplam boşta" çiftleri, yüzde C# tarafında
+            // USB aşırı akım: hub portlarının over_current_count sayaçları (sıfırdan büyükler), CPU ölçümünün
+            // 0,5 sn beklemesinin önünde ve arkasında okunur; artıyorsa sorun sürüyor. Satır: OC=1-1-port2:636 …|1-1-port2:637 …
+            "oc(){ for p in /sys/bus/usb/devices/*/*-port*; do [ -f \"$p/over_current_count\" ] || continue; " +
+            "c=$(cat \"$p/over_current_count\" 2>/dev/null); [ \"${c:-0}\" -gt 0 ] 2>/dev/null && printf '%s:%s ' \"${p##*/}\" \"$c\"; done; }; o1=$(oc); " +
             "c1=$(awk '/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t, $5+$6}' /proc/stat); sleep 0.5; " +
             "c2=$(awk '/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t, $5+$6}' /proc/stat); " +
+            "echo \"OC=$o1|$(oc)\"; " +
             "echo \"CPU=$c1 $c2\"; echo \"NCPU=$(nproc 2>/dev/null)\"; " +
+            // Raspberry Pi firmware: düşük voltaj / hız düşürme / sıcaklık sınırı bitleri (ör. 0x80000); vcgencmd yoksa boş
+            "echo \"THR=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)\"; " +
             // SerialWorker: şu an çalışıyor mu | açılışta etkin mi (not-found = servis kurulu değil)
             "echo \"SW=$(systemctl is-active serialworker.service 2>/dev/null)|$(systemctl is-enabled serialworker.service 2>&1 | head -n1)\"; " +
             // cron.service: açılışta etkin mi | şu an çalışıyor mu (salt okunur; Cihaz Güncelleme enable/disable eder)
@@ -119,6 +126,14 @@ namespace RboxAgent.Modules.Control
             "while [ -n \"$d\" ] && [ \"$d\" != / ] && [ ! -f \"$d/idVendor\" ]; do d=$(dirname \"$d\"); done; " +
             "[ -f \"$d/idVendor\" ] && echo \"USB_$n=$(cat $d/idVendor):$(cat $d/idProduct)|$(cat $d/manufacturer 2>/dev/null)|$(cat $d/product 2>/dev/null)|${d##*/}\"; " +
             "done; " +
+            // Tüm USB aygıtları (hub'lar ve kök hub'lar hariç): kart içi / harici ayrımı ve tür için. Satır:
+            // UDEV_1-1.1.3=0513:0318|<üretici>|<ürün>|<removable>|<ilk arayüz sınıfı>|<arayüz sürücüsü>
+            "for d in /sys/bus/usb/devices/*; do n=${d##*/}; case $n in *:*|usb*) continue;; esac; " +
+            "[ -f \"$d/idVendor\" ] || continue; [ \"$(cat \"$d/bDeviceClass\" 2>/dev/null)\" = 09 ] && continue; " +
+            "echo \"UDEV_$n=$(cat $d/idVendor):$(cat $d/idProduct)|$(cat $d/manufacturer 2>/dev/null)|$(cat $d/product 2>/dev/null)" +
+            "|$(cat $d/removable 2>/dev/null)|$(cat \"$d/$n:1.0/bInterfaceClass\" 2>/dev/null)" +
+            "|$([ -e \"$d/$n:1.0/driver\" ] && basename \"$(readlink -f \"$d/$n:1.0/driver\")\")\"; " +
+            "done; " +
             // HDMI: KMS sürücüsünde (Bookworm, vc4-kms-v3d) her bağlantı noktasının durumu ve monitörün EDID'i sysfs'te.
             // Satır: HDMI_card1-HDMI-A-1=connected|<EDID base64>|<ilk mod (önerilen)>|<mod sayısı>.
             // Eski firmware sürücüsünde tvservice (-s durum + çözünürlük, -n monitör adı).
@@ -133,8 +148,14 @@ namespace RboxAgent.Modules.Control
             "for i in wlan0 eth0; do " +
             "echo \"${i}_MAC=$(cat /sys/class/net/$i/address 2>/dev/null)\"; " +
             "echo \"${i}_UP=$(cat /sys/class/net/$i/operstate 2>/dev/null)\"; " +
+            "echo \"${i}_CARRIER=$(cat /sys/class/net/$i/carrier 2>/dev/null)\"; " +
             "echo \"${i}_IP=$(ip -o -4 addr show dev $i 2>/dev/null | awk '{print $4}' | head -n1)\"; " +
             "echo \"${i}_GW=$(ip route show dev $i 2>/dev/null | awk '/default/{print $3; exit}')\"; " +
+            // IP'nin kaynağı: DHCP adresinde "dynamic" bayrağı ve kira süresi olur; dhcpcd.conf'ta arayüzün
+            // "static ip_address=" satırı (fallback "profile" blokları sayılmaz). Satırlar: wlan0_DYN=dynamic valid_lft 85681sec, wlan0_STATIC=172.16.154.254/24
+            "echo \"${i}_DYN=$(ip -o -4 addr show dev $i 2>/dev/null | head -n1 | grep -oE 'dynamic|valid_lft [^ ]+' | tr '\\n' ' ')\"; " +
+            "echo \"${i}_STATIC=$(awk -v i=$i '/^[[:space:]]*(interface|profile)[[:space:]]/{c=($1==\"interface\")?$2:\"\"} " +
+            "c==i && /^[[:space:]]*static[[:space:]]+ip_address=/{sub(/.*ip_address=/,\"\"); print; exit}' /etc/dhcpcd.conf 2>/dev/null)\"; " +
             "done; " +
             "echo \"DEFIF=$(ip route show default 2>/dev/null | awk '{print $5; exit}')\"; " +
             "echo \"SSID=$(iwgetid -r 2>/dev/null || iw dev wlan0 link 2>/dev/null | awk -F': ' '/SSID/{print $2}')\"; " +
@@ -212,7 +233,7 @@ namespace RboxAgent.Modules.Control
 
         public static bool IsKnownAction(string action) => Find(action) != null;
 
-        private static async Task<bool> IsPortOpenAsync(string ip, int port, int timeoutMs)
+        internal static async Task<bool> IsPortOpenAsync(string ip, int port, int timeoutMs)
         {
             try
             {

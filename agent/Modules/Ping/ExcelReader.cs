@@ -3,7 +3,10 @@ using ExcelDataReader;
 
 namespace RboxAgent.Modules.Ping
 {
-    public record DeviceRow(string? OdaAdi, string? YatakAdi, string? YatakId, string? Ip, string? Mac);
+    /// <param name="HbMarka">Hastabaşı monitörünün markası (TCP Hasta listesi; sütun yoksa boş)</param>
+    /// <param name="HbModel">Hastabaşı monitörünün modeli</param>
+    public record DeviceRow(string? OdaAdi, string? YatakAdi, string? YatakId, string? Ip, string? Mac,
+        string? HbMarka = null, string? HbModel = null);
 
     public static class ExcelReader
     {
@@ -14,6 +17,9 @@ namespace RboxAgent.Modules.Ping
         private static readonly string[] YatakAdiNames = ["YATAK ADI", "Yatak ADI", "Yatak Adı", "YATAK NO"];
         private static readonly string[] YatakIdNames = ["YATAK ID", "Yatak ID", "RASYOTEK YATAK NO"];
         private static readonly string[] IpNames = ["IP", "İP", "IPv4", "IP ADRESI", "IP ADRESİ", "RASYOBOX IP", "IP ADRES"];
+        // Hastane kurulum şablonunda "HASTABAŞI MONİTÖRÜ" başlığı iki sütuna birleşik: solda marka, sağda model
+        private static readonly string[] HbMarkaNames = ["HASTABAŞI MONİTÖRÜ", "HB MARKA", "MONİTÖR MARKA", "MONİTÖR MARKASI"];
+        private static readonly string[] HbModelNames = ["HB MODEL", "MONİTÖR MODEL", "MONİTÖR MODELİ"];
 
         static ExcelReader()
         {
@@ -49,6 +55,11 @@ namespace RboxAgent.Modules.Ping
                 int idxYatakAdi = FindColumnIndex(header, YatakAdiNames);
                 int idxYatakId = FindColumnIndex(header, YatakIdNames);
                 int idxMac = FindColumnIndexContains(header, "MAC"); // örn: "MAC", "Cihaz MAC", "MAC Address" vb.
+                int idxHbMarka = FindColumnIndex(header, HbMarkaNames);
+                int idxHbModel = FindColumnIndex(header, HbModelNames);
+                // Birleşik başlık: modelin kendi başlığı yoksa markanın sağındaki başlıksız sütun
+                if (idxHbModel < 0 && idxHbMarka >= 0 && idxHbMarka + 1 < header.ItemArray.Length && GetCell(header, idxHbMarka + 1).Length == 0)
+                    idxHbModel = idxHbMarka + 1;
 
                 var list = new List<DeviceRow>();
                 string lastOda = "";
@@ -71,7 +82,9 @@ namespace RboxAgent.Modules.Ping
                         GetCell(row, idxYatakAdi),
                         yatakId,
                         ip.Trim(),
-                        GetCell(row, idxMac)));
+                        GetCell(row, idxMac),
+                        GetCell(row, idxHbMarka),
+                        GetCell(row, idxHbModel)));
                 }
                 return list;
             }

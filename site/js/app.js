@@ -1,7 +1,7 @@
 // Kabuk: giriş şifresi → ajan bağlantısı → modül sekmeleri, tema, kompakt görünüm, ortak cihaz listesi.
 import { PASSWORD_SHA256 } from "./config.js";
 import { agent, discover, setToken, checkToken, api, loopbackPermission } from "./api.js";
-import { $, esc, sha256Hex, storeGet, storeSet, sessionGet, sessionSet, toast, debounce, installColumnResize, ICONS } from "./util.js";
+import { $, esc, sha256Hex, storeGet, storeSet, sessionGet, sessionSet, toast, debounce, installColumnResize, installFill, ICONS } from "./util.js";
 import { createPing } from "./ping.js";
 import { createYbdb } from "./ybdb.js";
 import { createUpdate } from "./update.js";
@@ -177,6 +177,8 @@ function enterApp() {
     pickDeviceList, loadDeviceFile, flushSsh: () => saveSsh.flush(), requireSsh, hasSsh: () => !!ssh.hasPass,
     // Cihaz Kontrol kartındaki "Güncelle": Cihaz Güncelleme'ye geç ve yalnızca o cihazı işaretle
     openInUpdate: (ip) => { select("update"); views.update.focusTarget(ip); },
+    // Ping Kontrol'deki "Sorunluları Cihaz Güncelleme'ye gönder": yalnızca o cihazlar işaretli kalır
+    sendToUpdate: (ips) => { select("update"); views.update.focusTargets(ips); },
   };
   views.ping = createPing(ctx);
   views.ybdb = createYbdb();
@@ -201,6 +203,7 @@ function enterApp() {
   new ResizeObserver(() => fitTabs()).observe($(".topbar-row"));
   window.addEventListener("resize", fitTabs);
   installColumnResize();
+  installFill();
 
   select(storeGet("rbox.module") in Object.fromEntries(MODULES.map((m) => [m.id, 1])) ? storeGet("rbox.module") : "ping");
 }
@@ -349,7 +352,7 @@ const anyBusy = () => Object.values(views).some((v) => v.isBusy?.());
 function distributeDevices() {
   // IP'siz satırlar (RasyoBOX'sız yataklar) yalnızca Cihaz Kontrol'e ve YBDB'nin Excel vurgusuna gider
   const withIp = { ...devices, rows: devices.rows.filter((r) => String(r.ip || "").trim()) };
-  for (const [id, v] of Object.entries(views)) v.setDevices?.(id === "control" || id === "ybdb" ? devices : withIp);
+  for (const [id, v] of Object.entries(views)) v.setDevices?.(id === "control" || id === "ybdb" || id === "tcp" ? devices : withIp);
 }
 
 async function loadDeviceFile(file) {

@@ -35,6 +35,13 @@ namespace RboxAgent.Modules.Ping
         public Cell BedId { get; init; } = new("—", "muted");
         public Cell Status { get; init; } = new("", "none");
         public bool? MacMatch { get; init; }
+        public bool? SshOpen { get; init; }
+        /// <summary>Yatak ID durumu: unread / 999 / match / mismatch / noexcel; kontrol edilmediyse boş.</summary>
+        public string BedState { get; init; } = "";
+        /// <summary>Cihazdan okunan yatak ID (okunamadıysa null).</summary>
+        public string? DeviceBedId { get; init; }
+        /// <summary>AÇIKLAMA sütunu: yatak ID okunamadıysa sebebi (WPF DeviceItem.BedIdReason).</summary>
+        public string BedReason { get; init; } = "";
         public bool HasProblem { get; init; }
         public string Signature { get; init; } = "";
         public string? Error { get; init; }
@@ -101,7 +108,9 @@ namespace RboxAgent.Modules.Ping
                         {
                             await Safe(new { type = "running", id = row.Id });
                             var r = await DeviceChecker.CheckAsync(row.Ip ?? "", row.Mac, row.YatakId, opt, ct);
-                            await Safe(Present(row.Id, r, row.YatakId));
+                            var item = Present(row.Id, r, row.YatakId);
+                            DeviceHistory.Append(row.Ip ?? "", r, item.Status.Text);   // cihaz geçmişi (elle ve izleme taramaları)
+                            await Safe(item);
                         }
                         finally { gate.Release(); }
                     }
@@ -192,6 +201,18 @@ namespace RboxAgent.Modules.Ping
                 BedId = bedId,
                 Status = DescribeStatus(r),
                 MacMatch = r.MacMatch,
+                SshOpen = r.SshOpen,
+                BedState = r.BedId switch
+                {
+                    BedIdState.Unread => "unread",
+                    BedIdState.Is999 => "999",
+                    BedIdState.Match => "match",
+                    BedIdState.Mismatch => "mismatch",
+                    BedIdState.NoExcel => "noexcel",
+                    _ => "",
+                },
+                DeviceBedId = r.DeviceBedId,
+                BedReason = r.BedId == BedIdState.Unread && r.IpValid ? r.BedIdError ?? "" : "",
                 HasProblem = r.HasProblem,
                 Signature = r.Signature,
             };
@@ -239,6 +260,8 @@ namespace RboxAgent.Modules.Ping
                 oda = r.OdaAdi?.Trim() ?? "",
                 yatak = r.YatakAdi ?? "",
                 yatakId = r.YatakId ?? "",
+                hbMarka = r.HbMarka?.Trim() ?? "",
+                hbModel = r.HbModel?.Trim() ?? "",
                 ip,
                 ipSort = key,
                 mac,

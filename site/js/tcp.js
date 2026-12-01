@@ -6,6 +6,7 @@
 import { api } from "./api.js";
 import { $, $$, esc, storeGet, storeSet, toast, copyText, ipFilter, gridButton, ICONS } from "./util.js";
 import { createHl7Panel } from "./hl7.js";
+import { createHbList } from "./hblist.js";
 import { Hl7Stream, parseHl7, importText, decodeFile, applyUserProfiles } from "./hl7core.js";
 
 const MAX_LINES = 3000;
@@ -13,7 +14,10 @@ const QUICK = [["2575", "HL7 2575"], ["4000", "4000"], ["5000", "5000"], ["6000"
 const VIEWS = [["text", "Metin", "Gelen veriyi metin olarak göster (kontrol karakterleri <VT> <FS> gibi yazılır)"],
                ["hex", "Hex", "Gelen veriyi onaltılık (hex) döküm olarak göster"],
                ["json", "JSON", "Veri JSON ise: yanda her gelen JSON biçimlendirilmiş olarak gösterilir"],
-               ["hl7", "HL7", "HL7 v2 mesajları (ör. merkezi monitör ORU^R01): mesajlar, tablo, yatak başına satır ve canlı dalgalar"]];
+               ["hl7", "HL7", "HL7 v2 mesajları (ör. merkezi monitör ORU^R01): mesajlar, tablo, yatak başına satır ve canlı dalgalar"],
+               ["hblist", "Hasta listesi", "HB_LIST JSON'u (\"Type\": \"HB_LIST\"): yatak başına bir satır — hasta (YBDB), ölçümler, dalgalar ve son veri zamanı; görünüm açık olmasa da arka planda güncellenir"]];
+/** Konsolun gizlendiği, kendi panelini gösteren görünümler. */
+const PANEL_VIEWS = new Set(["hl7", "hblist"]);
 
 const fmtBytes = (n) => (n < 1024 ? `${n} bayt` : n < 1048576 ? `${(n / 1024).toFixed(1).replace(/\.0$/, "")} KB` : `${(n / 1048576).toFixed(1).replace(/\.0$/, "")} MB`);
 
@@ -36,6 +40,8 @@ export function createTcp() {
   let session = null;        // { id, cursor, ackCursor, running, endpoint, active, total, bytes, mode ("listen" | "connect" | "demo") }
   let lines = [];            // [{ time, remote, kind, text, hex, bytes, json }]
   let mode = storeGet("rbox.tcp.mode") === "connect" ? "connect" : "listen";
+  // Cihaz listesi (soldaki CİHAZLAR kartı) açık / kapalı; kapalıyken veri alanı tüm genişliği kullanır (WPF 1.69.10)
+  let showDevs = storeGet("rbox.tcp.devs") !== "0";
   let view = storeGet("rbox.tcp.view") || (storeGet("rbox.tcp.hex") === "1" ? "hex" : "text");
   if (!VIEWS.some(([v]) => v === view)) view = "text";
   let excelRows = [];
@@ -49,6 +55,8 @@ export function createTcp() {
   let selected = "";         // "" = hepsi
   let pollTimer = null, polling = false, starting = false;
   let conDirty = false;      // HL7 görünümündeyken konsol çizilmez (dalga verisi büyük); geri dönünce baştan çizilir
+  const hb = createHbList();
+  let lastRun = false;
   const hl7Streams = new Map();   // bağlantı → HL7 akışı (parça parça gelen mesajlar birleşir)
   const hl7 = createHl7Panel({
     onAck: (on) => setAck(on),
@@ -90,6 +98,7 @@ export function createTcp() {
           <span class="chips" id="tView" role="radiogroup" title="Gelen verinin gösterimi">
             ${VIEWS.map(([v, l, t]) => `<button class="chip" role="radio" data-view="${v}" title="${esc(t)}">${l}</button>`).join("")}
           </span>
+          <button class="btn ib tgl" id="tDevToggle" aria-pressed="true">${ICONS.list}</button>
           <button class="btn ib" id="tCopy" title="Kopyala · ekrandakini panoya kopyala (JSON görünümünde biçimlendirilmiş JSON'lar, HL7'de ölçümler sekmeyle ayrılmış: Excel'e yapıştırılabilir)">${ICONS.copy}</button>
           <button class="btn ib" id="tClear" title="Temizle · ekranı temizle (bağlantı sürer)">${ICONS.trash}</button>
         </div>
@@ -105,20 +114,21 @@ export function createTcp() {
               title="Listeye IP ekle (ör. 172.16.154.20) · Enter. Çalışırken eklenirse hemen bağlanılır.">
             <button class="btn mini ib" id="tAddIp" title="Ekle · IP'yi listeye ekle (Enter)">${ICONS.plus}</button>
           </div>
-          <div class="tcp-devlist" id="tDevs" role="listbox"
+          <div class="tcp-devlist" id="tDevs" role="listbox" data-fill
             title="Bir cihaza tıklayınca yalnızca onun verisi gösterilir; yeniden tıklayınca seçim kalkar ve tüm cihazların verisi görünür. Nokta: yeşil bağlı, gri bağlanıyor / bağlantı kapalı, kırmızı bağlanılamadı. Sayı: o cihazdan gelen veri parçası."></div>
           <p class="sm muted" id="tNoList" style="margin:10px 0 0"></p>
         </div>
       </section>
       <section class="card">
         <div class="card-h">Gelen veri <span class="tcp-filter" id="tFilter"></span></div>
-        <div class="card-b"><div class="tcp-con" id="tCon"></div></div>
+        <div class="card-b"><div class="tcp-con" id="tCon" data-fill></div></div>
       </section>
       <section class="card" id="tJsonCard" hidden>
         <div class="card-h">JSON</div>
-        <div class="card-b"><div class="tcp-con tcp-json" id="tJson"></div></div>
+        <div class="card-b"><div class="tcp-con tcp-json" id="tJson" data-fill></div></div>
       </section>
       <div id="tHl7" class="tcp-hl7" hidden></div>
+      <div id="tHb" class="tcp-hl7" hidden></div>
     </div>`;
 
   const q = (id) => $("#" + id, root);
@@ -126,14 +136,15 @@ export function createTcp() {
     mode: q("tMode"), listen: q("tListen"), connect: q("tConnect"),
     port: q("tPort"), bind: q("tBind"), refresh: q("tRefresh"), cport: q("tCPort"), devCount: q("tDevCount"),
     newIp: q("tNewIp"), addIp: q("tAddIp"), addRow: q("tAddRow"),
-    start: q("tStart"), stop: q("tStop"), demo: q("tDemo"), view: q("tView"), copy: q("tCopy"), clear: q("tClear"),
-    hl7Row: q("tHl7Row"), hl7Host: q("tHl7"), conCard: q("tCon").closest(".card"),
+    start: q("tStart"), stop: q("tStop"), demo: q("tDemo"), view: q("tView"), copy: q("tCopy"), clear: q("tClear"), devToggle: q("tDevToggle"),
+    hl7Row: q("tHl7Row"), hl7Host: q("tHl7"), hbHost: q("tHb"), conCard: q("tCon").closest(".card"),
     hint: q("tHint"), state: q("tState"), grid: q("tGrid"), devs: q("tDevs"), noList: q("tNoList"), filter: q("tFilter"),
     con: q("tCon"), jsonCard: q("tJsonCard"), json: q("tJson"),
   };
 
   el.hl7Host.append(hl7.root);
   el.hl7Row.append(hl7.bar);
+  el.hbHost.append(hb.root);
 
   // Port listesi: sabit portlar + elle girilip başlatılmış portlar (son kullanılan başta, en fazla 10)
   const MAX_CUSTOM_PORTS = 10;
@@ -240,7 +251,9 @@ export function createTcp() {
 
   // ── Cihaz listesi ───────────────────────────────────────────
   function setDevices(d) {
-    excelRows = d.rows;
+    // Hasta listesi tüm satırları (IP'siz olanlar dahil) eşleştirir; cihaz listesi yalnız IP'li satırları kullanır
+    hb.setExcel(d.rows);
+    excelRows = d.rows.filter((r) => String(r.ip || "").trim());
     rebuildClient();
     return true;
   }
@@ -384,6 +397,7 @@ export function createTcp() {
 
   function renderState() {
     const run = !!session?.running;
+    if (run !== lastRun) { lastRun = run; hb.setActive(run); }
     el.state.classList.toggle("on", run);
     let text = "Durduruldu";
     if (run) {
@@ -405,12 +419,16 @@ export function createTcp() {
     el.listen.hidden = mode !== "listen";
     el.connect.hidden = mode !== "connect";
     el.hint.title = hint() + " Karşı tarafa hiçbir şey gönderilmez. Sayfa kapanırsa bağlantı birkaç dakika içinde kendiliğinden durur.";
-    el.copy.disabled = el.clear.disabled = lines.length === 0 && !hl7.hasMessages;
+    el.copy.disabled = el.clear.disabled = lines.length === 0 && !hl7.hasMessages && !hb.hasBeds;
     el.jsonCard.hidden = view !== "json";
+    el.grid.classList.toggle("nodev", !showDevs);
+    el.devToggle.setAttribute("aria-pressed", String(showDevs));
+    el.devToggle.title = `Cihaz listesi: ${showDevs ? "açık" : "kapalı"} · soldaki CİHAZLAR listesini göster / gizle (gizliyken veri alanı tüm genişliği kullanır)`;
     el.grid.classList.toggle("json", view === "json");
-    el.grid.classList.toggle("hl7", view === "hl7");
-    el.conCard.hidden = view === "hl7";
+    el.grid.classList.toggle("hl7", PANEL_VIEWS.has(view));
+    el.conCard.hidden = PANEL_VIEWS.has(view);
     el.hl7Host.hidden = view !== "hl7";
+    el.hbHost.hidden = view !== "hblist";
     el.hl7Row.hidden = view !== "hl7";
   }
 
@@ -433,7 +451,7 @@ export function createTcp() {
   const EMPTY_JSON = `<div class="tcp-empty">Henüz JSON yok. Gelen verideki her { … } ya da [ … ] değeri burada biçimlendirilmiş olarak görünür; parçalı gelen JSON birleştirilir.</div>`;
 
   function renderAll() {
-    if (view === "hl7") { conDirty = true; return; }   // konsol gizli: geri dönünce çizilir
+    if (PANEL_VIEWS.has(view)) { conDirty = true; return; }   // konsol gizli: geri dönünce çizilir
     const vis = lines.filter(passes);
     el.con.innerHTML = vis.length ? vis.map(lineHtml).join("") : EMPTY_CON();
     el.con.scrollTop = el.con.scrollHeight;
@@ -458,7 +476,8 @@ export function createTcp() {
     let dropped = 0;
     if (lines.length > MAX_LINES) { dropped = lines.length - MAX_LINES; lines.splice(0, dropped); }
     feedHl7(newLines);
-    if (view === "hl7") { conDirty = true; updateCounts(); return; }
+    hb.feed(newLines);
+    if (PANEL_VIEWS.has(view)) { conDirty = true; updateCounts(); return; }
 
     const vis = newLines.filter(passes);
     // Düşen eski satırlar ya da ilk veri: baştan çizmek en basiti; yoksa yalnızca yeni satırlar eklenir
@@ -510,8 +529,9 @@ export function createTcp() {
   function setView(v) {
     view = v; storeSet("rbox.tcp.view", view);
     hl7.setShown(view === "hl7");
+    hb.setShown(view === "hblist");
     renderState();
-    if (view !== "hl7") { conDirty = false; renderAll(); }
+    if (!PANEL_VIEWS.has(view)) { conDirty = false; renderAll(); }
   }
 
   async function setAck(on) {
@@ -587,10 +607,16 @@ export function createTcp() {
   el.refresh.addEventListener("click", loadAddresses);
   el.start.addEventListener("click", () => start());
   el.stop.addEventListener("click", stop);
+  el.devToggle.addEventListener("click", () => { showDevs = !showDevs; storeSet("rbox.tcp.devs", showDevs ? "1" : "0"); renderState(); });
   el.copy.addEventListener("click", async () => {
     if (view === "hl7") {
       if (!hl7.hasMessages) { toast("Kopyalanacak bir şey yok"); return; }
       try { await copyText(hl7.copyText()); toast("Kopyalandı"); } catch { toast("Kopyalanamadı"); }
+      return;
+    }
+    if (view === "hblist") {
+      if (!hb.hasBeds) { toast("Kopyalanacak bir şey yok"); return; }
+      try { await copyText(hb.copyText()); toast("Kopyalandı"); } catch { toast("Kopyalanamadı"); }
       return;
     }
     const vis = lines.filter(passes);
@@ -605,6 +631,7 @@ export function createTcp() {
   el.clear.addEventListener("click", () => {
     lines = [];
     hl7.clear();
+    hb.clear();
     listenDevices = listenDevices.filter((d) => (listenActive.get(d.ip) || 0) > 0);
     showDevices();
   });
@@ -620,8 +647,9 @@ export function createTcp() {
     onShow() {
       if (!loaded) { loaded = true; loadAddresses(); loadProfiles(); }
       hl7.setShown(view === "hl7");
-      if (!session?.running && view !== "hl7") (mode === "listen" ? el.port : el.cport).focus();
+      hb.setShown(view === "hblist");
+      if (!session?.running && !PANEL_VIEWS.has(view)) (mode === "listen" ? el.port : el.cport).focus();
     },
-    onHide() { hl7.setShown(false); },
+    onHide() { hl7.setShown(false); hb.setShown(false); },
   };
 }

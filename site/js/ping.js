@@ -1,6 +1,7 @@
 // Ping Kontrol modülü: Excel'deki cihazlara ping, SSH portu ve MAC kontrolü (WPF PingView karşılığı).
 import { api, stream } from "./api.js";
 import { $, $$, esc, debounce, toast, copyText, downloadCsv, sortCompare, ipFilter, gridButton, ICONS } from "./util.js";
+import { showText, openBackups, openHistory, openConsistency, openBulkCommand, buildServiceReport } from "./pingtools.js";
 
 const ROOM_COLORS = ["#3B82F6", "#10B981", "#F59E0B", "#A855F7", "#EC4899", "#14B8A6", "#EF4444", "#84CC16"];
 const DASH = "—";
@@ -18,7 +19,14 @@ const COLUMNS = [
   { key: "dmac", label: "Cihaz MAC", sort: (r) => cell(r, "mac").text },
   { key: "vendor", label: "Üretici", sort: (r) => cell(r, "vendor").text },
   { key: "status", label: "Durum", sort: (r) => cell(r, "status").text },
+  { key: "reason", label: "Açıklama", sort: (r) => reasonOf(r) },
 ];
+
+/** AÇIKLAMA sütunu: yatak ID okunamadıysa sebebi (WPF 1.71). */
+const reasonOf = (r) => (r.state === "done" ? r.res?.bedReason || "" : "");
+/** "Yatak YDYB-28 (192.168.1.181)"; yatak adı yoksa yalnızca IP. */
+const who = (r) => (r.yatak ? `${r.yatak} (${r.ip})` : r.ip);
+const BED_FIXABLE = ["mismatch", "999", "unread"];
 
 const FILTERS = [
   { id: "all", label: "Tümü", cls: "" },
@@ -72,7 +80,8 @@ export function createPing(ctx) {
   let sort = { key: null, dir: 1 };
   let lastRunInfo = "";
   let monitorTimer = null;
-  let cfg = { checkSsh: false, checkSshBanner: false, checkMac: false, checkVendor: false, sshMacFallback: false, checkBedId: false, monitorIntervalMin: 5, oui: "" };
+  let cfg = { checkSsh: false, checkSshBanner: false, checkMac: false, checkVendor: false, sshMacFallback: false, checkBedId: false, monitorIntervalMin: 5, notifyOnChange: true, oui: "" };
+  let events = [];                    // izleme taramasındaki değişiklikler (bildirim)
 
   // ── İskelet ─────────────────────────────────────────────────
   root.innerHTML = `
@@ -83,10 +92,17 @@ export function createPing(ctx) {
         <div class="row tight">
           <button class="btn primary" id="pStart">${ICONS.play} <span>Kontrolü başlat</span></button>
           <button class="btn" id="pExport">${ICONS.down} CSV</button>
-          ${gridButton()}<span style="margin-right:12px"></span>
+          ${gridButton()}
+          <button class="btn ib" id="pFixBeds" title="Yatak ID'leri düzelt · işaretli satırlarda farklı / 999 / okunamamış yatak ID'yi Excel'dekiyle cihaza yazar">${ICONS.pencil}</button>
+          <button class="btn ib" id="pToUpdate" title="Sorunlu cihazları Cihaz Güncelleme'ye gönder (yalnızca onlar işaretlenir)">${ICONS.send}</button>
+          <button class="btn ib" id="pConsistency" title="Tutarlılık raporu · Excel, cihazdaki yatak ID ve YBDB karşılaştırması">${ICONS.checkAll}</button>
+          <button class="btn ib" id="pBulk" title="Toplu komut · işaretli cihazlarda SSH komutu çalıştır">${ICONS.term}</button>
+          <button class="btn ib" id="pReport" title="Servis raporu (HTML; tarayıcıda Yazdır → PDF)">${ICONS.list}</button>
+          <span style="margin-right:12px"></span>
           <span class="spills" id="pTiles"></span>
           <span class="spacer" style="flex:1"></span>
           <label class="chk"><input type="checkbox" id="oMonitor"> <span id="oMonitorText">İzleme modu</span></label>
+          <label class="chk" title="İzleme modunda bir cihaz düşünce / geri gelince, yatak ID değişince, MAC uyuşmazlığı ya da SSH kapanınca tarayıcı bildirimi gösterir"><input type="checkbox" id="oNotify"> Değişince bildir</label>
         </div>
         <div class="progress" style="margin-top:12px"><div id="pBar"></div></div>
         <div class="sm muted" style="margin-top:6px"><span id="pStatus">Hazır</span> · <b id="pFile">Cihaz listesi seçilmedi</b> <span id="pFileSub">— üst banttaki "Cihaz listesi" düğmesinden Excel seçin.</span></div>
@@ -117,8 +133,8 @@ export function createPing(ctx) {
         <span class="spacer" style="flex:1"></span>
         <span class="sm muted">Sürekli ping için satıra çift tıklayın</span>
       </div>
-      <div class="table-wrap"><table class="fixed" data-cols="ping" style="min-width:1604px">
-        <colgroup><col style="width:44px"><col style="width:120px"><col style="width:80px"><col style="width:130px"><col style="width:130px"><col style="width:150px"><col style="width:96px"><col style="width:80px"><col style="width:110px"><col style="width:170px"><col><col style="width:150px"><col style="width:244px"></colgroup>
+      <div class="table-wrap"><table class="fixed" data-cols="ping" style="min-width:1880px">
+        <colgroup><col style="width:44px"><col style="width:120px"><col style="width:80px"><col style="width:130px"><col style="width:130px"><col style="width:150px"><col style="width:96px"><col style="width:80px"><col style="width:110px"><col style="width:170px"><col><col style="width:150px"><col style="width:240px"><col style="width:280px"></colgroup>
         <thead><tr id="pHead"></tr></thead>
         <tbody id="pBody"></tbody>
       </table></div>
@@ -149,7 +165,7 @@ export function createPing(ctx) {
     file: q("pFile"), fileSub: q("pFileSub"),
     start: q("pStart"), export: q("pExport"), bar: q("pBar"), status: q("pStatus"),
     ssh: q("oSsh"), sshb: q("oSshB"), mac: q("oMac"), vendor: q("oVendor"), fallback: q("oFallback"), bedId: q("oBedId"),
-    monitor: q("oMonitor"), monitorText: q("oMonitorText"),
+    monitor: q("oMonitor"), monitorText: q("oMonitorText"), notify: q("oNotify"),
     tiles: q("pTiles"), search: q("pSearch"), count: q("pCount"), head: q("pHead"), body: q("pBody"),
   };
 
@@ -157,7 +173,7 @@ export function createPing(ctx) {
   async function loadSettings() {
     try { cfg = await api("/api/settings/ping"); } catch { return; }
     el.ssh.checked = cfg.checkSsh; el.sshb.checked = !!cfg.checkSshBanner; el.mac.checked = cfg.checkMac; el.vendor.checked = cfg.checkVendor;
-    el.fallback.checked = cfg.sshMacFallback; el.bedId.checked = !!cfg.checkBedId;
+    el.fallback.checked = cfg.sshMacFallback; el.bedId.checked = !!cfg.checkBedId; el.notify.checked = cfg.notifyOnChange !== false;
     el.monitorText.textContent = `İzleme modu (her ${cfg.monitorIntervalMin} dk)`;
     updateStatus();
   }
@@ -166,6 +182,7 @@ export function createPing(ctx) {
     const body = {
       checkSsh: el.ssh.checked, checkSshBanner: el.sshb.checked, checkMac: el.mac.checked,
       checkVendor: el.vendor.checked, sshMacFallback: el.fallback.checked, checkBedId: el.bedId.checked,
+      notifyOnChange: el.notify.checked,
     };
     try {
       await api("/api/settings/ping", { method: "PUT", body });
@@ -173,7 +190,11 @@ export function createPing(ctx) {
     } catch (e) { toast("Ayarlar kaydedilemedi: " + e.message); }
   }, 500);
 
-  [el.ssh, el.sshb, el.mac, el.vendor, el.fallback, el.bedId].forEach((c) => c.addEventListener("change", () => { syncOptionDeps(); saveSettings(); }));
+  [el.ssh, el.sshb, el.mac, el.vendor, el.fallback, el.bedId, el.notify].forEach((c) => c.addEventListener("change", () => { syncOptionDeps(); saveSettings(); }));
+  // Bildirim izni yalnızca kullanıcı kutuyu açınca istenir (tarayıcılar sayfa açılışında istemeye izin vermez)
+  el.notify.addEventListener("change", () => {
+    if (el.notify.checked && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
+  });
 
   function syncOptionDeps() {
     // "SSH ile MAC" yalnızca MAC ve SSH açıkken anlamlı (WPF ile aynı mantık)
@@ -261,8 +282,32 @@ export function createPing(ctx) {
       const t = new Date().toLocaleTimeString("tr-TR");
       lastRunInfo = cancelled ? `Son tarama ${t} iptal edildi`
         : `Son tarama ${t}` + (changedCount > 0 ? ` · ${changedCount} cihazda değişiklik` : "");
+      notifyEvents(!reset);
       updateUi(); render();
     }
+  }
+
+  // ── İzleme bildirimleri (WPF "Değişince bildir") ────────────
+  /** Önceki ve yeni sonuç arasındaki önemli değişiklikler. */
+  function collectEvents(r, prev, now) {
+    const w = `${r.oda ? r.oda + " / " : ""}${r.yatak || r.ip}`;
+    if (prev.pingOk === true && now.pingOk === false) events.push({ warn: true, text: `${w}: yanıt vermiyor` });
+    else if (prev.pingOk === false && now.pingOk === true) events.push({ warn: false, text: `${w}: yeniden yanıt veriyor` });
+    if (prev.deviceBedId != null && now.deviceBedId != null && prev.deviceBedId !== now.deviceBedId)
+      events.push({ warn: true, text: `${w}: yatak ID ${prev.deviceBedId} → ${now.deviceBedId}` });
+    if (prev.macMatch !== false && now.macMatch === false) events.push({ warn: true, text: `${w}: MAC Excel'le uyuşmuyor` });
+    if (prev.sshOpen === true && now.sshOpen === false && now.pingOk === true) events.push({ warn: true, text: `${w}: SSH kapandı` });
+  }
+
+  function notifyEvents(fromMonitor) {
+    const ev = events; events = [];
+    if (!fromMonitor || !el.notify.checked || ev.length === 0) return;
+    const title = `Ping izleme: ${ev.length} değişiklik`;
+    const body = ev.slice(0, 4).map((e) => e.text).join("\n") + (ev.length > 4 ? `\n+${ev.length - 4} değişiklik daha` : "");
+    if ("Notification" in window && Notification.permission === "granted") {
+      try { new Notification(title, { body, tag: "rbox-ping", requireInteraction: ev.some((e) => e.warn) }); return; } catch { /* aşağıda */ }
+    }
+    toast(`${title} — ${body.replace(/\n/g, " · ")}`, 8000);
   }
 
   function onMessage(m, key, reset) {
@@ -276,6 +321,7 @@ export function createPing(ctx) {
       else {
         r.changed = !!r.res && r.optKey === key && r.res.signature !== m.signature;
         if (r.changed) changedCount++;
+        if (!reset && r.res) collectEvents(r, r.res, m);
         r.res = m; r.optKey = key; r.state = "done";
       }
       done++;
@@ -453,7 +499,9 @@ export function createPing(ctx) {
         <td class="mono ${dm.sev === "error" ? "txt-error" : dm.sev === "muted" ? "txt-muted" : ""}"><span class="ipcell">${esc(dm.text)}${copyBtn(dm.text, "copydmac", "Cihaz MAC'ini kopyala")}</span>${dm.source ? `<span class="src">${dm.source}</span>` : ""}</td>
         <td class="${ven.sev === "warn" ? "" : ven.sev === "muted" ? "txt-muted" : ""}">${ven.sev === "warn" ? badge(ven) : esc(ven.text)}</td>
         <td>${badge(st)}${r.changed ? ' <span class="badge sev-warn" title="Önceki taramaya göre değişti">değişti</span>' : ""}</td>
+        <td class="sm reason" title="${esc(reasonOf(r))}">${esc(reasonOf(r))}</td>
         <td class="actions">
+          <button class="btn icon" data-act="more" title="Diğer işlemler: yatak ID düzelt, JsonSettings, yedekler, geçmiş (sağ tık da açar)">${ICONS.list}</button>
           <button class="btn icon" data-act="live" title="Sürekli ping (ping -t) — sağ panelde açılır">${ICONS.ping}</button>
           <button class="btn icon" data-act="recheck" title="Yeniden kontrol et">${ICONS.redo}</button>
           <button class="btn icon" data-act="copy" title="IP'yi kopyala">${ICONS.copy}</button>
@@ -514,7 +562,149 @@ export function createPing(ctx) {
         break;
       case "web": window.open(`http://${r.ip}/`, "_blank", "noopener"); break;
       case "remove": removeRow(r); break;
+      case "more": { const b = btn.getBoundingClientRect(); openRowMenu(r, b.right, b.bottom + 4, true); break; }
     }
+  });
+
+  // Sağ tık: WPF bağlam menüsü karşılığı
+  el.body.addEventListener("contextmenu", (e) => {
+    const tr = e.target.closest("tr.item"); if (!tr || e.target.closest("input")) return;
+    e.preventDefault();
+    openRowMenu(rows[+tr.dataset.id], e.clientX, e.clientY, false);
+  });
+
+  // ── Satır menüsü ve araçlar (WPF 1.72) ──────────────────────
+  /** Excel'deki yatak ID cihaza yazılabilir mi (Excel'de sayı var ve cihazdaki farklı / 999 / okunamamış). */
+  const bedTarget = (r) => { const t = String(r.yatakId || "").trim(); return /^\d+$/.test(t) && +t > 0 ? +t : 0; };
+  const canFixBed = (r) => !!r.ip && bedTarget(r) > 0 && r.state === "done" && BED_FIXABLE.includes(r.res?.bedState);
+
+  let menuEl = null;
+  function closeMenu() { menuEl?.remove(); menuEl = null; }
+  document.addEventListener("mousedown", (e) => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+  addEventListener("scroll", closeMenu, true);
+
+  function openRowMenu(r, x, y, alignRight) {
+    closeMenu();
+    if (!r?.ip) return;
+    const t = bedTarget(r);
+    const items = [
+      { act: "fixbed", label: t ? `Yatak ID'yi düzelt (Excel: ${t})` : "Yatak ID'yi düzelt", off: !canFixBed(r) || running,
+        tip: canFixBed(r) ? "Cihazdaki JsonSettings.json'a Excel'deki yatak ID yazılır (eski dosya yedeklenir)"
+          : "Yalnızca 'Yatak ID' kontrolüyle taranmış, Excel'de yatak ID'si olan ve cihazdaki ID farklı / 999 / okunamamış satırlarda" },
+      { act: "json", label: "JsonSettings.json'u göster" },
+      { act: "backups", label: "Yedekler…", tip: "Güncellemelerin bıraktığı .bak yedekleri: göster, geri yükle" },
+      { act: "history", label: "Geçmiş…", tip: "Son görülme, çalışma oranı, kesintiler" },
+    ];
+    menuEl = document.createElement("div");
+    menuEl.className = "ctx-menu";
+    menuEl.setAttribute("role", "menu");
+    menuEl.innerHTML = `<div class="ctx-h">${esc(who(r))}</div>` + items.map((i) =>
+      `<button role="menuitem" data-m="${i.act}" ${i.off ? "disabled" : ""} title="${esc(i.tip || "")}">${esc(i.label)}</button>`).join("");
+    document.body.append(menuEl);
+    const w = menuEl.offsetWidth, h = menuEl.offsetHeight;
+    menuEl.style.left = Math.max(8, Math.min((alignRight ? x - w : x), innerWidth - w - 8)) + "px";
+    menuEl.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + "px";
+    menuEl.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-m]"); if (!b || b.disabled) return;
+      closeMenu();
+      ({ fixbed: () => fixBed(r), json: () => showJson(r), backups: () => openBackups(r.ip, who(r)), history: () => openHistory(r.ip, who(r)) })[b.dataset.m]();
+    });
+  }
+
+  async function fixBed(r) {
+    const bed = bedTarget(r);
+    if (!confirm(`${who(r)}\n\nCihazdaki yatak ID: ${r.res?.deviceBedId ?? "okunamadı"}\nYazılacak (Excel): ${bed}\n\n` +
+      "JsonSettings.json güncellenecek; eski dosya cihazda yedeklenir. Uygulamanın yeni ID'yi kullanması için cihazdaki servisin yeniden başlaması gerekebilir.\n\nDevam edilsin mi?")) return;
+    el.status.textContent = `${r.ip}: yatak ID yazılıyor…`;
+    try {
+      await ctx.flushSsh?.();
+      const x = await api("/api/ping/bed/fix", { method: "POST", body: { ip: r.ip, bedId: bed } });
+      toast(`${r.yatak || r.ip}: yatak ID ${x.old} → ${x.now} yazıldı.`, 4000);
+      el.bedId.checked = true; saveSettings();
+      await runChecks([r], true);
+    } catch (e) {
+      el.status.textContent = `${r.ip}: yatak ID yazılamadı.`;
+      alert(`${who(r)}: ${e.message}`);
+    }
+  }
+
+  /** İşaretli satırlardan yatak ID'si Excel'le uyuşmayan / 999 / okunamamış olanların hepsini düzeltir. */
+  async function fixBeds() {
+    if (running) return;
+    const targets = checkedRows().filter(canFixBed);
+    if (targets.length === 0) {
+      alert("İşaretli satırlarda düzeltilecek yatak ID yok.\n\nÖnce 'Yatak ID' kontrolü açıkken tarayın; farklı, 999 ya da okunamamış (ve Excel'de yatak ID'si olan) satırlar düzeltilir.");
+      return;
+    }
+    const list = targets.slice(0, 15).map((r) => `  ${who(r)}: ${r.res?.deviceBedId ?? "okunamadı"} → ${bedTarget(r)}`).join("\n")
+      + (targets.length > 15 ? `\n  … ve ${targets.length - 15} cihaz daha` : "");
+    if (!confirm(`${targets.length} cihazda Excel'deki yatak ID yazılacak:\n\n${list}\n\nEski dosyalar cihazlarda yedeklenir. Devam edilsin mi?`)) return;
+    await ctx.flushSsh?.();
+    let done = 0, ok = 0, next = 0;
+    const errors = [];
+    const worker = async () => {
+      while (next < targets.length) {
+        const r = targets[next++];
+        try { await api("/api/ping/bed/fix", { method: "POST", body: { ip: r.ip, bedId: bedTarget(r) } }); ok++; }
+        catch (e) { errors.push(`${who(r)}: ${e.message}`); }
+        el.status.textContent = `Yatak ID yazılıyor: ${++done}/${targets.length}`;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
+    el.bedId.checked = true; saveSettings();
+    await runChecks(targets, true);
+    const summary = `Yatak ID düzeltme: ${ok}/${targets.length} cihaz yazıldı` + (errors.length ? `, ${errors.length} hata` : "");
+    toast(summary, 5000);
+    if (errors.length) alert("Yazılamayanlar:\n\n" + errors.slice(0, 20).join("\n"));
+  }
+
+  async function showJson(r) {
+    el.status.textContent = `${r.ip}: JsonSettings.json okunuyor…`;
+    try {
+      await ctx.flushSsh?.();
+      const x = await api("/api/ping/file", { method: "POST", body: { ip: r.ip } });
+      el.status.textContent = `${r.ip}: JsonSettings.json okundu.`;
+      showText(`JsonSettings.json — ${who(r)}`, x.text);
+    } catch (e) {
+      el.status.textContent = `${r.ip}: JsonSettings.json okunamadı.`;
+      alert(`${who(r)}: ${e.message}`);
+    }
+  }
+
+  const isProblem = (r) => r.state === "done" && (r.res?.hasProblem || ["999", "unread"].includes(r.res?.bedState));
+
+  q("pFixBeds").addEventListener("click", fixBeds);
+  q("pToUpdate").addEventListener("click", () => {
+    const ips = [...new Set(rows.filter((r) => r.ip && isProblem(r)).map((r) => r.ip))];
+    if (ips.length === 0) { alert("Sorunlu cihaz yok. Önce tarama yapın."); return; }
+    ctx.sendToUpdate?.(ips);
+  });
+  q("pConsistency").addEventListener("click", () => {
+    if (rows.length === 0) { toast("Önce cihaz listesi seçin."); return; }
+    openConsistency(rows.map((r) => ({ oda: r.oda, yatak: r.yatak, yatakId: r.yatakId, ip: r.ip, res: r.state === "done" ? r.res : null })));
+  });
+  q("pBulk").addEventListener("click", async () => {
+    const targets = checkedRows().filter((r) => r.ip);
+    if (targets.length === 0) { alert("Komutun çalışacağı cihazları tablodaki onay kutularıyla işaretleyin."); return; }
+    await ctx.flushSsh?.();
+    openBulkCommand(targets.map((r) => ({ ip: r.ip, who: who(r) })));
+  });
+  q("pReport").addEventListener("click", async () => {
+    if (rows.length === 0) { toast("Önce cihaz listesi seçin."); return; }
+    const items = rows.map((r) => ({
+      oda: r.oda || rooms[r.room].title, yatak: r.yatak, yatakId: r.yatakId, ip: r.ip, res: r.state === "done" ? r.res : null,
+      ping: cell(r, "ping").text, deviceBed: cell(r, "bedId").text, status: cell(r, "status").text, reason: reasonOf(r),
+    }));
+    const html = await buildServiceReport(items, fileName || "—", lastRunInfo);
+    const d = new Date(), p = (n) => String(n).padStart(2, "0");
+    const name = `${(fileName || "RasyoBOX").replace(/\.[^.]+$/, "")}_servis_raporu_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.html`;
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    window.open(url, "_blank", "noopener");
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    el.status.textContent = "Servis raporu indirildi: " + name;
   });
 
   // Satıra çift tıklama: o IP için sürekli ping (düğmelerin üzerinde değilse)
