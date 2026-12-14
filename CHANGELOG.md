@@ -3,6 +3,14 @@
 Sürüm numarası ajanın csproj `<Version>` değeridir; arayüzde ajan rozetinde görünür.
 Bu dosya 0.22.2 ile başlatıldı; önceki sürümlerin notları kayıtlı değildir.
 
+## 0.34.0 — 2026-12-14
+WPF 1.70.0 ve 1.73.0 ile eşitleme (ajan + site).
+- **Hızlı SSH konsolu (TTY paneli):** cihazda tek bir yardımcı süreç açık kalır; ekran değişince anında gelir, tuşlar beklemeden gider.
+  Cihaz ya da ajan desteklemiyorsa ~1 sn arayla okumaya dönülür. Aynı anda en çok 3 panel canlıdır, fazlası tek tek okur.
+- **Fare tekerleği:** TTY1'de ↑ / ↓ tuşu gönderir (çentik başına 3 satır).
+- **Sütun boyutlandırma Excel gibi:** yalnız sürüklenen sütun değişir, sağdakiler kayar. Eski kayıtlı genişlikler bir kez sıfırlanır.
+- Ajan: `/api/control/tty/live` (ndjson) ve `/api/control/tty/watch` eklendi.
+
 ## 0.33.1 — 2026-12-01
 - **Sayfalar ekranı tam doldurur:** Cihaz Güncelleme (Toplu güncelleme ve Tek cihaz), YBDB (Odalar/Yataklar
   ve Cihazlar) ve TCP Dinleyici (Metin, JSON, HL7 Mesajlar/Tablo/Yataklar/Dalgalar, Hasta listesi) artık

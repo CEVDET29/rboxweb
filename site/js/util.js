@@ -220,29 +220,27 @@ export const ICONS = {
 
 // ── Sütun genişliği (WPF DataGrid gibi) ─────────────────────────────
 // data-cols="anahtar" verilmiş sabit düzenli tablolarda (table.fixed + colgroup) başlık hücresinin kenarı sürüklenir,
-// kenara çift tıklayınca sütun içeriğine sığar. Genişlikler tarayıcıda hatırlanır (rbox.cols.<anahtar>). Genişliği
-// verilmemiş sütun (ör. Hasta) kalan yeri doldurur; onun kayıtlı değeri en küçük genişliğidir. Başlığı yeniden
+// kenara çift tıklayınca sütun içeriğine sığar. Boyutlandırma Excel gibidir (WPF GridColumns): yalnız o sütun değişir,
+// sağdakiler kayar. Genişliği verilmemiş sütun (ör. Hasta) elle boyutlandırılana kadar kalan yeri doldurur; sonra bütün
+// sütunlar sabit genişlikte kalır ve tarayıcıda hatırlanır (rbox.xcols.<anahtar>). Başlığı yeniden
 // çizilen ya da sonradan oluşturulan tablolar da kapsanır (belge düzeyinde dinleyici + MutationObserver).
-const COL_EDGE = 6, COL_MIN = 36;
+const COL_EDGE = 6, COL_MIN = 24;
 
-/** Tablonun sütun bilgisi; ilk çağrıda HTML'deki varsayılanlar saklanır. */
+/** Tablonun sütun bilgisi; w: elle verilmiş genişlikler (yoksa null, HTML'deki varsayılan düzen geçerlidir). */
 function colInfo(table) {
-  if (table._cols) return table._cols;
-  const cols = [...table.querySelectorAll(":scope > colgroup > col")];
-  const def = cols.map((c) => parseFloat(c.style.width) || null);
-  const flex = def.indexOf(null);
-  const minW0 = parseFloat(table.style.minWidth) || 0;
-  const fixedSum = def.reduce((s, w) => s + (w || 0), 0);
-  const flexMin = flex < 0 ? 0 : Math.max(120, minW0 - fixedSum);
-  return (table._cols = { cols, def, flex, minW0, flexMin, w: def.map((w, i) => (i === flex ? flexMin : w)) });
+  return (table._cols ||= { cols: [...table.querySelectorAll(":scope > colgroup > col")], w: null });
 }
 
+/** Sütunların o an görünen genişlikleri (dolduran sütun kalan yeri kaplıyor olabilir). */
+const shownWidths = (table) => [...(table.tHead?.rows[0]?.cells ?? [])].map((c) => Math.round(c.getBoundingClientRect().width));
+
+/** Bütün sütunları sabitler; tablo genişliği toplamlarıdır (sığmazsa yatay kayar, daralınca sağda boşluk kalır). */
 function applyCols(table, widths, save) {
   const ci = colInfo(table);
   ci.w = widths;
-  ci.cols.forEach((c, i) => { if (i !== ci.flex) c.style.width = widths[i] + "px"; });
-  table.style.minWidth = widths.reduce((s, w) => s + w, 0) + "px";
-  if (save) storeSet("rbox.cols." + table.dataset.cols, JSON.stringify(widths.map(Math.round)));
+  ci.cols.forEach((c, i) => { c.style.width = widths[i] + "px"; });
+  table.style.width = table.style.minWidth = widths.reduce((s, w) => s + w, 0) + "px";
+  if (save) storeSet("rbox.xcols." + table.dataset.cols, JSON.stringify(widths.map(Math.round)));
 }
 
 function restoreCols(table) {
@@ -250,8 +248,8 @@ function restoreCols(table) {
   table._colsRestored = true;
   const ci = colInfo(table);
   let saved = null;
-  try { saved = JSON.parse(storeGet("rbox.cols." + table.dataset.cols) || "null"); } catch { /* bozuk kayıt */ }
-  if (Array.isArray(saved) && saved.length === ci.cols.length && saved.every((x) => x >= COL_MIN && x < 5000)) applyCols(table, saved);
+  try { saved = JSON.parse(storeGet("rbox.xcols." + table.dataset.cols) || "null"); } catch { /* bozuk kayıt */ }
+  if (Array.isArray(saved) && saved.length === ci.cols.length && saved.every((x) => x >= 0 && x < 5000)) applyCols(table, saved);
 }
 
 /** Fare başlık hücresinin bir kenarındaysa genişliği değişecek sütunun sırası; değilse -1. */
@@ -283,42 +281,6 @@ function fitWidth(table, idx) {
   const rows = table.tBodies[0]?.rows ?? [];
   for (let i = 0; i < rows.length && i < 600; i++) if (rows[i].cells.length === ncol) w = Math.max(w, need(rows[i].cells[idx]));
   return Math.min(Math.max(COL_MIN, Math.ceil(w) + 4), 900);
-}
-
-const FLEX_MIN = 60;
-
-/**
- * İtmeli sütun boyutlandırma (WPF 1.62.0 GridColumns): sürüklenen, b ile b+1 sütunları arasındaki çizgidir.
- *  • sola (dx < 0): sağdaki sütun genişler; yer önce soldaki dolduran sütundan, sonra çizgiye en yakın sütundan
- *    başlayarak (b, b-1 …) alınır; her sütun en küçük genişliğinde durur, kaybolmaz.
- *  • sağa (dx > 0): soldaki sütun genişler; yer önce sağdaki dolduran sütundan, sonra çizgiye en yakın sütunlardan
- *    alınır; yer kalmazsa tablo genişler (yatay kayar).
- * Son sütunun sağ kenarı yalnız o sütunu boyutlandırır. Hep sürüklemenin başındaki genişliklerden (S) hesaplanır.
- */
-function pushWidths(S, mins, b, dx, flex) {
-  const w = S.map(Math.round), n = w.length;
-  dx = Math.round(dx);
-  if (b >= n - 1) { w[b] = Math.max(mins[b], w[b] + dx); return w; }
-  const take = (order, need) => {
-    let got = 0;
-    for (const i of order) {
-      if (got >= need) break;
-      const c = Math.min(need - got, Math.max(0, w[i] - mins[i]));
-      w[i] -= c; got += c;
-    }
-    return got;
-  };
-  if (dx < 0) {
-    const order = flex >= 0 && flex <= b ? [flex] : [];
-    for (let i = b; i >= 0; i--) if (i !== flex) order.push(i);
-    w[b + 1] += take(order, -dx);
-  } else if (dx > 0) {
-    const order = flex > b ? [flex] : [];
-    for (let i = b + 1; i < n; i++) if (i !== flex) order.push(i);
-    take(order, dx);
-    w[b] += dx;
-  }
-  return w;
 }
 
 let fillOn = false, fillRaf = 0, fillTmr = 0;
@@ -397,11 +359,9 @@ export function installColumnResize() {
     e.preventDefault();
     const table = th.closest("table");
     restoreCols(table);
-    const ci = colInfo(table);
-    // Sürüklemenin başında her sütunun görünen genişliği (dolduran sütun kalan yeri kaplıyor olabilir)
-    const shown = [...table.tHead.rows[0].cells].map((c) => c.getBoundingClientRect().width);
-    if (shown.length !== ci.w.length) return;
-    const mins = shown.map((_, i) => (i === ci.flex ? FLEX_MIN : COL_MIN));
+    // Sürüklemenin başında her sütunun görünen genişliği
+    const shown = shownWidths(table);
+    if (shown.length !== colInfo(table).cols.length) return;
     const start = e.clientX;
     let moved = false;
     document.body.classList.add("col-resizing");
@@ -412,17 +372,15 @@ export function installColumnResize() {
       const dx = ev.clientX - start;
       if (!moved && Math.abs(dx) < 2) return;
       moved = true;
-      const w = pushWidths(shown, mins, idx, dx, ci.flex);
-      // Dolduran sütunun kayıtlı değeri en küçük genişliğidir: varsayılandan büyük kaydedilmesin ki pencere
-      // daralınca tablo gereksiz yere yatay kaymasın (geniş pencerede yine kalan yeri doldurur)
-      if (ci.flex >= 0) w[ci.flex] = Math.max(mins[ci.flex], Math.min(w[ci.flex], ci.flexMin));
+      const w = [...shown];
+      w[idx] = Math.max(COL_MIN, Math.round(shown[idx] + dx));
       applyCols(table, w);
     };
     const up = () => {
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", up);
       document.body.classList.remove("col-resizing");
-      if (moved) applyCols(table, ci.w, true);
+      if (moved) applyCols(table, colInfo(table).w, true);
       setTimeout(() => table.removeEventListener("click", stop, { capture: true }), 60);
     };
     document.addEventListener("pointermove", move);
@@ -435,8 +393,8 @@ export function installColumnResize() {
     e.preventDefault();
     const table = th.closest("table");
     restoreCols(table);
-    const ci = colInfo(table);
-    const w = [...ci.w];
+    const w = shownWidths(table);
+    if (w.length !== colInfo(table).cols.length) return;
     w[idx] = fitWidth(table, idx);
     applyCols(table, w, true);
   });

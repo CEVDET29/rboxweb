@@ -1,8 +1,9 @@
-// TTY paneli: cihazın sanal konsolunu (tty1 / tty2) ~1 sn arayla, renkleriyle gösterir; TTY1'e tuş gönderilebilir.
+// TTY paneli: cihazın sanal konsolunu (tty1 / tty2) renkleriyle gösterir; TTY1'e tuş gönderilebilir. Ekran canlı akışla
+// (değişince) gelir; cihaz ya da ajan desteklemiyorsa ~1 sn arayla okunur.
 // WPF TtyWindow karşılığı. Okuma / yazma ajandadır (/api/control/tty/*: /dev/vcsa + TIOCSTI, sudo ile; cihazda python3 gerekir).
 // Cihaz başına tek panel (açıksa öne gelir). Panel başlığından sürüklenir, sağ alt köşeden genişletilir.
 // Solda açılıp kapanan dosya paneli (ttyfiles.js; WPF RemoteFilesPanel karşılığı).
-import { api } from "./api.js";
+import { api, stream } from "./api.js";
 import { esc, ICONS, storeGet, storeSet } from "./util.js";
 import { createFilesPanel } from "./ttyfiles.js";
 
@@ -41,6 +42,9 @@ const b64 = (s) => { let bin = ""; for (const b of new TextEncoder().encode(s)) 
 const hhmmss = () => new Date().toLocaleTimeString("tr-TR");
 
 const panels = new Map();                 // ip → panel
+// Tarayıcı aynı adrese en çok 6 bağlantı açar; canlı akışlar öteki istekleri tıkamasın, fazlası tek tek okur.
+const MAX_LIVE = 3;
+let liveCount = 0;
 let zTop = 900;
 /** Yüzen panellerin (TTY, USB) ortak üst sırası: tıklanan panel öne gelir. */
 export const nextZ = () => ++zTop;
@@ -85,6 +89,10 @@ function createPanel(ip, name) {
   const pauseBtn = el.querySelector('[data-x="pause"]'), filesBtn = el.querySelector('[data-x="files"]'), clearBtn = el.querySelector('[data-x="clear"]');
   const fp = el.querySelector(".ttyp-fp"), split = el.querySelector(".ttyp-split");
   let tty = 2, paused = false, closed = false, frame = null, wake = null, files = null;
+  let live = null, noLive = false;             // açık canlı akışın AbortController'ı; desteklenmiyorsa noLive
+
+  /** Canlı akışta izlenen konsolu ajana bildirir (0 = duraklat). */
+  const watch = () => { if (live) api("/api/control/tty/watch", { method: "POST", body: { ip, tty: paused ? 0 : tty } }).catch(() => {}); };
 
   const front = () => { el.style.zIndex = ++zTop; };
   front();
@@ -94,7 +102,7 @@ function createPanel(ip, name) {
   function applyMode() {
     for (const b of el.querySelectorAll("[data-tty]")) b.setAttribute("aria-selected", String(+b.dataset.tty === tty));
     inRow.classList.toggle("hid", tty !== 1);
-    scr.title = tty === 1 ? "Tıklayıp yazın: tuşlar cihazdaki TTY1'e gider (Ctrl+V yapıştırır)" : "TTY2 yalnız izlenir";
+    scr.title = tty === 1 ? "Tıklayıp yazın: tuşlar cihazdaki TTY1'e gider (Ctrl+V yapıştırır · fare tekerleği yukarı / aşağı ok tuşu gönderir)" : "TTY2 yalnız izlenir";
     pauseBtn.setAttribute("aria-pressed", String(paused));
     pauseBtn.title = paused ? "Devam et" : "Duraklat";
     pauseBtn.innerHTML = paused ? ICONS.play : ICONS.pause;
@@ -108,7 +116,7 @@ function createPanel(ip, name) {
 
   /** Dosya panelinden: TTY1'e geçer, komutu ve Enter'ı gönderir (WPF RunInTty). */
   function runInTty(cmd) {
-    if (tty !== 1) { tty = 1; frame = null; pre.textContent = ""; scr.style.height = ""; setFoot("Yükleniyor…"); applyMode(); }
+    if (tty !== 1) { tty = 1; frame = null; pre.textContent = ""; scr.style.height = ""; setFoot("Yükleniyor…"); applyMode(); watch(); }
     queue(cmd + "\r");
     scr.focus();
   }
@@ -154,8 +162,39 @@ function createPanel(ip, name) {
 
   // ── Okuma döngüsü ───────────────────────────────────────────
   const sleep = (ms) => new Promise((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r(); }; });
+  const readError = (msg) => setFoot((frame ? msg : "Bağlanılamadı: " + msg) + " · yeniden deneniyor…", true);
+  function onLive(m) {
+    if (closed) return;
+    if (m.type === "frame") {
+      if (paused || m.frame.tty !== tty) { watch(); return; }      // bağlanırken sekme değişmiş olabilir
+      frame = m.frame; draw();
+    } else if (m.type === "error") readError(m.message);
+    else if (m.type === "unsupported" || m.type === "replaced") noLive = true;
+  }
+  async function runLive() {
+    const ac = live = new AbortController();
+    liveCount++;
+    try {
+      await stream("/api/control/tty/live", { ip, tty }, onLive, ac.signal);
+    } catch (e) {
+      if (e.status === 404) noLive = true;                          // eski ajan
+      else if (!ac.signal.aborted && !closed) readError(e.message);
+    } finally {
+      liveCount--;
+      live = null;
+    }
+  }
+  // Sekme arka plandayken akış kapatılır; öne gelince yeniden açılır
+  const onHide = () => { if (document.hidden) live?.abort(); else wake?.(); };
+  document.addEventListener("visibilitychange", onHide);
+
   (async () => {
     while (!closed) {
+      if (!paused && !document.hidden && !noLive && liveCount < MAX_LIVE) {
+        await runLive();
+        if (!closed && !noLive) await sleep(2000);                  // kopan akışı yeniden dene
+        continue;
+      }
       if (!paused && !document.hidden) {
         const want = tty;
         try {
@@ -164,7 +203,7 @@ function createPanel(ip, name) {
           if (want === tty && !paused) { frame = f; draw(); }
         } catch (e) {
           if (closed) break;
-          if (want === tty) setFoot((frame ? e.message : "Bağlanılamadı: " + e.message) + " · yeniden deneniyor…", true);
+          if (want === tty) readError(e.message);
         }
       }
       await sleep(1000);
@@ -212,6 +251,18 @@ function createPanel(ip, name) {
     const t = e.clipboardData?.getData("text") ?? "";
     if (t) queue(t.replace(/\r?\n/g, "\r"));
   });
+  // Tekerlek: konsolun geri kaydırma geçmişi okunamaz; tam ekran uygulamalar (nano, less…) için ↑ / ↓ gönderir,
+  // çentik başına 3 satır (WPF ile aynı). TTY2'de sayfa olağan kayar.
+  let wheel = 0;
+  scr.addEventListener("wheel", (e) => {
+    if (tty !== 1 || e.ctrlKey) return;
+    e.preventDefault();
+    wheel += e.deltaY * (e.deltaMode === 1 ? 100 / 3 : e.deltaMode === 2 ? 300 : 1);   // piksel (çentik ≈ 100)
+    const lines = Math.trunc(wheel / 33);
+    if (!lines) return;
+    wheel -= lines * 33;
+    queue((lines > 0 ? "\x1b[B" : "\x1b[A").repeat(Math.min(Math.abs(lines), 30)));
+  }, { passive: false });
   const sendLine = () => { if (tty === 1 && input.value) { queue(input.value + "\r"); input.value = ""; } };
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendLine(); } });
 
@@ -220,6 +271,8 @@ function createPanel(ip, name) {
     if (closed) return;
     closed = true;
     wake?.();
+    live?.abort();
+    document.removeEventListener("visibilitychange", onHide);
     files?.close();
     el.remove();
     panels.delete(ip);
@@ -231,14 +284,14 @@ function createPanel(ip, name) {
     const t = e.target.closest("[data-tty]");
     if (t) {
       const v = +t.dataset.tty;
-      if (v !== tty) { tty = v; frame = null; pre.textContent = ""; scr.style.height = ""; setFoot("Yükleniyor…"); applyMode(); wake?.(); }
+      if (v !== tty) { tty = v; frame = null; pre.textContent = ""; scr.style.height = ""; setFoot("Yükleniyor…"); applyMode(); watch(); wake?.(); }
       if (tty === 1) scr.focus();
       return;
     }
     const b = e.target.closest("[data-x]");
     if (!b) return;
     if (b.dataset.x === "close") close();
-    else if (b.dataset.x === "pause") { paused = !paused; applyMode(); if (paused) setFoot("Duraklatıldı" + (frame ? ` · tty${frame.tty}` : "")); else wake?.(); }
+    else if (b.dataset.x === "pause") { paused = !paused; applyMode(); watch(); if (paused) setFoot("Duraklatıldı" + (frame ? ` · tty${frame.tty}` : "")); else wake?.(); }
     else if (b.dataset.x === "send") sendLine();
     else if (b.dataset.x === "clear" && tty === 1) { queue("\x0c"); scr.focus(); }
     else if (b.dataset.x === "files") {

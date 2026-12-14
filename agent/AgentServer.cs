@@ -509,14 +509,27 @@ namespace RboxAgent
                 case ("POST", "/api/control/tty/read"):
                 case ("POST", "/api/control/tty/send"):
                 case ("POST", "/api/control/tty/close"):
+                case ("POST", "/api/control/tty/live"):
+                case ("POST", "/api/control/tty/watch"):
                 {
                     CtlTtyRequest? t;
                     try { t = await Body<CtlTtyRequest>(req); }
                     catch { await Reply(res, new { error = "Geçersiz istek." }, 400); return; }
-                    if (t == null || !ControlService.IsValidIp(t.Ip) || t.Tty is < 1 or > 12)
+                    if (t == null || !ControlService.IsValidIp(t.Ip) || t.Tty > 12 || t.Tty < (path.EndsWith("/watch") ? 0 : 1))
                     { await Reply(res, new { error = "Geçersiz istek." }, 400); return; }
                     if (path.EndsWith("/close")) { ControlService.TtyClose(t.Ip); await Reply(res, new { ok = true }); return; }
                     if (UpdateService.Credentials() == null) { await Reply(res, new { error = "SSH kullanıcı adı ve şifre girin (üst banttaki SSH düğmesi)." }, 422); return; }
+                    if (path.EndsWith("/watch")) { ControlService.TtyWatch(t.Ip, t.Tty); await Reply(res, new { ok = true }); return; }
+                    if (path.EndsWith("/live"))
+                    {
+                        res.StatusCode = 200;
+                        res.ContentType = "application/x-ndjson; charset=utf-8";
+                        res.SendChunked = true;
+                        var sink = new NdjsonSink(res.OutputStream, Json);
+                        try { await ControlService.TtyLiveAsync(t, sink); }
+                        finally { await sink.CompleteAsync(); try { res.Close(); } catch { } }
+                        return;
+                    }
                     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
                     try
                     {

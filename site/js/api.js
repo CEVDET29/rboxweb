@@ -129,7 +129,7 @@ export async function stream(path, body, onMsg, signal) {
   const res = await raw(path, { method: "POST", body, signal });
   if (!res.ok || !res.body) {
     const j = await res.json().catch(() => ({}));       // ajan, akışı başlatmadan önce hatayı JSON olarak döner
-    throw new Error(j.error || `Hata ${res.status}`);
+    throw Object.assign(new Error(j.error || `Hata ${res.status}`), { status: res.status });
   }
   const reader = res.body.getReader();
   const dec = new TextDecoder();

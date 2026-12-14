@@ -59,16 +59,56 @@ namespace RboxAgent.Modules.Control
 
         public static async Task<object> TtyReadAsync(CtlTtyRequest r, CancellationToken ct)
         {
-            var f = await Tty(r.Ip).ReadAsync(r.Tty, ct);
-            return new { tty = f.Tty, rows = f.Rows, cols = f.Cols, cursorX = f.CursorX, cursorY = f.CursorY,
-                         activeTty = f.ActiveTty, lines = f.Lines, attrs = Convert.ToBase64String(f.Attrs) };
+            return Frame(await Tty(r.Ip).ReadAsync(r.Tty, ct));
         }
 
         public static Task TtySendAsync(CtlTtyRequest r, CancellationToken ct) =>
             Tty(r.Ip).SendAsync(r.Tty, Convert.FromBase64String(r.Data ?? ""), ct);
 
+        // Canlı konsol: IP başına tek akış; yeni istek eskisini kapatır (eskisi "replaced" alır ve tek tek okumaya döner).
+        private static readonly ConcurrentDictionary<string, CancellationTokenSource> Lives = new();
+        private static readonly ConcurrentDictionary<string, int> Watched = new();
+
+        /// <summary>Ekran değiştikçe kare gönderir; istemci bağlantıyı kapatana kadar sürer.</summary>
+        public static async Task TtyLiveAsync(CtlTtyRequest r, NdjsonSink sink)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(sink.Broken);
+            bool replaced = false;
+            Lives.AddOrUpdate(r.Ip, cts, (_, old) => { try { old.Cancel(); } catch (ObjectDisposedException) { } return cts; });
+            Watched[r.Ip] = r.Tty;
+            var console = Tty(r.Ip);
+            // Kalp atışı: kopan istemci ancak yazınca anlaşılır; açık akış 30 sn'lik süpürmeye de takılmaz
+            using var beat = new Timer(_ => { console.Touch(); sink.Emit(new { type = "ping" }); }, null,
+                TimeSpan.Zero, TimeSpan.FromSeconds(5));
+            try
+            {
+                await console.RunLiveAsync(() => Watched.GetValueOrDefault(r.Ip, 2),
+                    f => sink.Emit(new { type = "frame", frame = Frame(f) }),
+                    m => sink.Emit(new { type = "error", message = m }), cts.Token);
+            }
+            catch (OperationCanceledException) { replaced = !sink.Broken.IsCancellationRequested; }
+            catch (TtyConsole.LiveUnsupportedException ex) { sink.Emit(new { type = "unsupported", message = ex.Message }); }
+            catch (Exception ex) { sink.Emit(new { type = "error", message = ex.Message }); }
+            finally { Lives.TryRemove(new KeyValuePair<string, CancellationTokenSource>(r.Ip, cts)); }
+            if (replaced && Lives.ContainsKey(r.Ip)) sink.Emit(new { type = "replaced" });
+        }
+
+        /// <summary>Canlı akışta izlenen konsolu değiştirir (0 = duraklat).</summary>
+        public static void TtyWatch(string ip, int tty)
+        {
+            Watched[ip] = tty;
+            if (Ttys.TryGetValue(ip, out var c)) c.Watch(tty);
+        }
+
+        private static object Frame(TtyFrame f) => new
+        {
+            tty = f.Tty, rows = f.Rows, cols = f.Cols, cursorX = f.CursorX, cursorY = f.CursorY,
+            activeTty = f.ActiveTty, lines = f.Lines, attrs = Convert.ToBase64String(f.Attrs),
+        };
+
         public static void TtyClose(string ip)
         {
+            if (Lives.TryRemove(ip, out var live)) try { live.Cancel(); } catch (ObjectDisposedException) { }
             if (Ttys.TryRemove(ip, out var c)) c.Dispose();
         }
 
