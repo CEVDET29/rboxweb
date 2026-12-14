@@ -698,7 +698,7 @@ export function createControl(ctx) {
       excelMac: macValid(macDisplay(r.mac)) ? macDisplay(r.mac) : "",
       status: ip ? { text: "Bekleniyor", sev: "muted" } : { text: "RasyoBOX yok", sev: "muted" },
       online: false, unreachable: false, busy: false, lastUpdate: "",
-      s: null, swVersion: "", rebootRequired: false, rebootReason: "", netOpen,
+      s: null, swVersion: "", swStamp: "", rebootRequired: false, rebootReason: "", netOpen,
       bedOnly: !ip, fromYbdb, view: globalView,
       pt: { state: "noybdb", message: "YBDB'ye bağlı değil — YBDB modülünden bağlanın" },
       older: {},                             // "Daha eskisini ara" sonucu: { monitor: {hastaId, rows}, vent: {...} }
@@ -1106,6 +1106,10 @@ export function createControl(ctx) {
     d.online = m.state.online; d.unreachable = m.state.unreachable;
     d.busy = false;
     if (m.values) { d.s = parseStats(m.values, d); d.lastUpdate = new Date().toLocaleTimeString("tr-TR"); }
+    if (m.values) {                                      // DLL güncellendiyse eski sürüm atılır
+      const stamp = m.values.SWDLL || "";
+      if (stamp !== d.swStamp) { d.swStamp = stamp; d.swVersion = ""; }
+    }
     if (m.version != null) d.swVersion = m.version;
   }
 
@@ -1117,7 +1121,7 @@ export function createControl(ctx) {
     abort = new AbortController();
     render();
     try {
-      await stream("/api/control/refresh", { targets: list.map((d) => ({ id: d.id, ip: d.ip, needVersion: d.swVersion === "" })) }, (m) => {
+      await stream("/api/control/refresh", { targets: list.map((d) => ({ id: d.id, ip: d.ip, needVersion: d.swVersion === "", swStamp: d.swStamp })) }, (m) => {
         const d = dev(m.id);
         if (m.type === "busy" && d) { d.busy = true; if (!d.online) d.status = { text: "Kontrol ediliyor", sev: "info" }; }
         else if (m.type === "device" && d) applyState(d, m);

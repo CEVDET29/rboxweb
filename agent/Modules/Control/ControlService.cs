@@ -5,7 +5,7 @@ using RboxAgent.Modules.Update.Services;
 
 namespace RboxAgent.Modules.Control
 {
-    public sealed record CtlTarget(int Id, string Ip, bool NeedVersion);
+    public sealed record CtlTarget(int Id, string Ip, bool NeedVersion, string? SwStamp = null);
 
     public sealed class CtlRefreshRequest
     {
@@ -142,6 +142,8 @@ namespace RboxAgent.Modules.Control
             "echo \"THR=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)\"; " +
             // SerialWorker: şu an çalışıyor mu | açılışta etkin mi (not-found = servis kurulu değil)
             "echo \"SW=$(systemctl is-active serialworker.service 2>/dev/null)|$(systemctl is-enabled serialworker.service 2>&1 | head -n1)\"; " +
+            // SerialWorker DLL'inin değiştirilme zamanı: değişirse sürüm yeniden okunur
+            "echo \"SWDLL=$(stat -c %Y /var/www/consoleApps/publish/SerialWorkerServiceVol61.dll 2>/dev/null)\"; " +
             // cron.service: açılışta etkin mi | şu an çalışıyor mu (salt okunur; Cihaz Güncelleme enable/disable eder)
             "echo \"CRON=$(systemctl is-enabled cron.service 2>&1 | head -n1)|$(systemctl is-active cron.service 2>/dev/null)\"; " +
             // swtui: kur.sh /usr/local/bin/swtui → ~/rasyobox-tui/swtui bağı kurar; sürüm rasyobox_tui.py'den (boş = kurulu değil)
@@ -339,7 +341,7 @@ namespace RboxAgent.Modules.Control
 
                         // Sürüm: dotnet --version Pi 3'te birkaç saniye sürer; yalnızca istenirse (ilk okuma / servis yeniden başlayınca) okunur
                         string? version = null;
-                        if (t.NeedVersion)
+                        if (t.NeedVersion || (t.SwStamp != null && t.SwStamp != values.GetValueOrDefault("SWDLL", "")))
                         {
                             var (ok, stdout, _) = await updater.ExecuteSudoGetOutputAsync(client, VersionCommand, t.Ip, ct, 15);
                             string ver = (stdout ?? "").Replace("\r", "").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";

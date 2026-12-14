@@ -3,6 +3,9 @@
 Sürüm numarası ajanın csproj `<Version>` değeridir; arayüzde ajan rozetinde görünür.
 Bu dosya 0.22.2 ile başlatıldı; önceki sürümlerin notları kayıtlı değildir.
 
+## 0.34.1 — 2026-12-14
+Cihaz Kontrol: SerialWorker DLL'i karttan bağımsız güncellendiğinde SW karesi eski sürümü (ör. v2.10) göstermeye devam ediyordu; DLL'in değiştirilme zamanı değişince sürüm artık yeniden okunur.
+
 ## 0.34.0 — 2026-12-14
 WPF 1.70.0 ve 1.73.0 ile eşitleme (ajan + site).
 - **Hızlı SSH konsolu (TTY paneli):** cihazda tek bir yardımcı süreç açık kalır; ekran değişince anında gelir, tuşlar beklemeden gider.
