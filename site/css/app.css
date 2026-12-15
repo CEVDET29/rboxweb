@@ -443,13 +443,15 @@ td.cell-sel.uc select.cell-select { padding-left: 17px; }
 .pill { font-size: 11px; padding: 0 8px; border-radius: 12px; border: 1px solid var(--accent); background: var(--accent-subtle); color: var(--accent-text); margin-left: 6px; }
 .macok { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--ok-bg); color: var(--ok-text); font-size: 10px; margin-left: 6px; }
 
-/* Cihaz Kontrol kartı "Cihaz | Hasta": iki gövde üst üste durur, görünmeyen yer tutar (sekme değişince kart boyu
-   değişmez); aynı satırdaki kartlar aynı boya uzar, düğme bandı kartın altına sabit (WPF ile aynı) */
+/* Cihaz Kontrol kartı "Cihaz | Hasta": iki gövde üst üste durur. Hasta sekmesinde gizli cihaz gövdesi yer tutar (kart
+   kısalmaz); Cihaz sekmesinde gizli hasta gövdesi yer tutmaz. Aynı satırdaki kartlar aynı boya uzar, düğme bandı
+   kartın altına sabit (WPF ile aynı) */
 .dcard { display: flex; flex-direction: column; }
 .dcard .foot { margin-top: auto; }
 .dcard .cbody { display: grid; }
 .dcard .cbody > div { grid-area: 1 / 1; min-width: 0; }
 .dcard .cbody > .hid { visibility: hidden; }
+.dcard .cbody > .pbody.hid { display: none; }
 .dcard .head .cseg { flex: none; }
 .dcard .cseg button { padding: 3px 9px; font-size: 11.5px; }
 .pill.neutral { flex: none; border-color: var(--border-strong); background: transparent; color: var(--text-2); }

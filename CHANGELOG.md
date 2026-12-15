@@ -3,6 +3,12 @@
 Sürüm numarası ajanın csproj `<Version>` değeridir; arayüzde ajan rozetinde görünür.
 Bu dosya 0.22.2 ile başlatıldı; önceki sürümlerin notları kayıtlı değildir.
 
+## 0.34.3 — 2026-12-15
+Cihaz Kontrol, Hasta sekmesi: YBDB'deki Yatak tablosunda `IpAddress` kolonu yoksa "Invalid column name 'IpAddress'" hatası verilmez; kartlar Excel'deki yatak ID'siyle eşleşir.
+
+## 0.34.2 — 2026-12-14
+Cihaz Kontrol: AĞ bölümü kapatıldığında kartlar küçülür; Cihaz sekmesinde gizli duran Hasta bilgileri artık yer tutmuyor.
+
 ## 0.34.1 — 2026-12-14
 Cihaz Kontrol: SerialWorker DLL'i karttan bağımsız güncellendiğinde SW karesi eski sürümü (ör. v2.10) göstermeye devam ediyordu; DLL'in değiştirilme zamanı değişince sürüm artık yeniden okunur.
 

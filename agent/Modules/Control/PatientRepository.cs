@@ -45,8 +45,9 @@ namespace RboxAgent.Modules.Control
         public const int VPeep = 50, VPeepUstu = 51, VPip = 53, VPTepe = 56, VPort = 55, VTvi = 72, VTve = 71,
                          VMve = 38, VRr = 57, VRrSet = 58, VFio2 = 16, VIe = 26, VMode = 209;
 
+        private const string YATAK_IP = "LTRIM(RTRIM(ISNULL(y.IpAddress, '')))";
         private const string SQL_YATAK =
-            @"SELECT y.YatakId, y.Adi, LTRIM(RTRIM(ISNULL(y.IpAddress, ''))) AS Ip,
+            @"SELECT y.YatakId, y.Adi, " + YATAK_IP + @" AS Ip,
                      ISNULL(o.Adi, '') AS OdaAdi, ISNULL(ok.Adi, '') AS BolumAdi,
                      CAST(CASE WHEN y.SilinmeTarihi IS NULL THEN 0 ELSE 1 END AS bit) AS Silinmis
               FROM Yatak AS y
@@ -88,8 +89,17 @@ namespace RboxAgent.Modules.Control
             await using var con = new SqlConnection(_connectionString);
             await con.OpenAsync(ct);
 
-            await ReadRowsAsync(con, SQL_YATAK, r => s.Beds.Add(new BedRow(
-                r.GetInt32(0), Str(r, 1), Str(r, 2), Str(r, 3), Str(r, 4), !r.IsDBNull(5) && r.GetBoolean(5))), ct);
+            void AddBed(SqlDataReader r) => s.Beds.Add(new BedRow(
+                r.GetInt32(0), Str(r, 1), Str(r, 2), Str(r, 3), Str(r, 4), !r.IsDBNull(5) && r.GetBoolean(5)));
+            try
+            {
+                await ReadRowsAsync(con, SQL_YATAK, AddBed, ct);
+            }
+            catch (SqlException ex) when (ex.Number == 207 && ex.Message.Contains("IpAddress", StringComparison.OrdinalIgnoreCase))
+            {
+                // Bazı YBDB sürümlerinde Yatak.IpAddress yok: IP boş okunur, kartlar Excel'deki yatak ID'siyle eşleşir
+                await ReadRowsAsync(con, SQL_YATAK.Replace(YATAK_IP, "''"), AddBed, ct);
+            }
 
             await ReadRowsAsync(con, SQL_HASTA, r =>
             {
