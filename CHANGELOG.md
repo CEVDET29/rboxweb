@@ -3,6 +3,19 @@
 Sürüm numarası ajanın csproj `<Version>` değeridir; arayüzde ajan rozetinde görünür.
 Bu dosya 0.22.2 ile başlatıldı; önceki sürümlerin notları kayıtlı değildir.
 
+## 0.35.0 — 2026-12-15
+WPF 1.74.0 düzeltmeleri (ajan + site).
+- **Log klasörü:** "serialworker.service" adımı artık hatalı `Logs` yerine `Log` klasörünü hazırlar.
+- **DLL:** yeni dosya önce cihaza yüklenir; SerialWorker yalnızca dosya değişirken durur. Dosya yoksa ya da yükleme sırasında bağlantı koparsa eski DLL ile çalışmaya devam eder.
+- **Servis dosyası:** serialworker.service yeniden başlatılır (yeni dosya hemen geçerli olur); başlatma hatası artık gizlenmez.
+- **Yatak ID:** gönderimden önce boş satırlara yazılacak şablon ID'si ve aynı ID'yi kullanan satırlar gösterilir.
+- **Yedek:** toplu güncelleme `JsonSettings.json` ve `dhcpcd.conf` dosyalarını önce cihazda yedekler.
+- **Ağ ayarları** en sonda uygulanır; cihaz zaten yeniden başlatılacaksa satırdaki yeni IP için ağ servisleri ayrıca başlatılmaz.
+- **Sonuç satırı** başarılı / hatalı cihaz sayısını yazar; hata varsa yeşil görünmez.
+- Güncelleme, dosya gönderimi ya da tek cihaz ayarı sürerken sayfa kapatılırsa tarayıcı uyarır.
+- Cihaz Kontrol: komutun çalışmadığı cihaz sayısı durum satırında yazılır.
+- Ayar dosyası yazılırken ajan kapanırsa ayarlar bozulmaz.
+
 ## 0.34.3 — 2026-12-15
 Cihaz Kontrol, Hasta sekmesi: YBDB'deki Yatak tablosunda `IpAddress` kolonu yoksa "Invalid column name 'IpAddress'" hatası verilmez; kartlar Excel'deki yatak ID'siyle eşleşir.
 

@@ -872,6 +872,31 @@ ${install} kurulumu da seçiliyse önce kurulur, sonra bu işlem yapılır.
 
   const toTarget = (r) => ({ id: r.id, ip: r.ip, yatakId: r.yatakId === "" ? null : Number(r.yatakId), wlan0: r.wlan0 || null, eth0: r.eth0 || null });
 
+  /**
+   * JsonSettings gönderilmeden önceki uyarı (WPF YatakIdWarning): boş Yatak ID'li satırlara şablondaki ID yazılır;
+   * aynı ID iki cihaza giderse verileri aynı yatağa karışır. Sorun yoksa "".
+   */
+  async function yatakIdWarning(targets) {
+    const name = (r) => (r.yatakAdi ? `${r.yatakAdi} (${r.ip})` : r.ip);
+    const lines = (a) => a.slice(0, 10).map((s) => "• " + s).join("\n") + (a.length > 10 ? `\n… ve ${a.length - 10} satır daha` : "");
+    const parts = [];
+    const blank = targets.filter((t) => t.yatakId === "");
+    if (blank.length) {
+      let id = "";
+      try {
+        const m = /"YatakId"\s*:\s*(\d+)/.exec((await api("/api/files/read?path=JsonSettings.txt")).text || "");
+        if (m) id = ` (${m[1]})`;
+      } catch { /* şablon yoksa adım kendisi hata verir */ }
+      parts.push(`Yatak ID boş: ${blank.length} cihaza JsonSettings.txt şablonundaki Yatak ID${id} yazılacak:\n` + lines(blank.map(name)));
+    }
+    // İşaretli olmayan satırlar da sayılır: ID'yi listedeki başka bir cihaz kullanıyor olabilir
+    const byId = new Map();
+    for (const r of rows) if (r.yatakId !== "") byId.set(Number(r.yatakId), [...(byId.get(Number(r.yatakId)) || []), r]);
+    const dups = [...byId].filter(([, g]) => g.length > 1 && g.some((r) => r.checked));
+    if (dups.length) parts.push("Aynı Yatak ID birden çok satırda var:\n" + lines(dups.map(([id, g]) => `${id}: ${g.map(name).join(", ")}`)));
+    return parts.join("\n\n");
+  }
+
   async function startUpdate() {
     if (isBusy()) return;
     if (rows.length === 0) return log("Listede IP yok.", "error");
@@ -883,8 +908,10 @@ ${install} kurulumu da seçiliyse önce kurulur, sonra bu işlem yapılır.
     if (!anyFeature && !anyRowDhcpcd && opt.cronService === "None" && opt.autologin === "None" && opt.conspy === "None"
       && opt.swtuiService === "None" && opt.webService === "None")
       return log("En az bir güncelleme seçin.", "error");
-    if (opt.jsonSettings && targets.some((t) => t.yatakId === "") &&
-        !confirm("Yatak ID boş olan satırlar var. JsonSettings güncellenecek. Devam edilsin mi?")) return;
+    if (opt.jsonSettings) {
+      const warning = await yatakIdWarning(targets);
+      if (warning && !confirm(warning + "\n\nYine de devam edilsin mi?")) return;
+    }
 
     if (ctx.requireSsh && !(await ctx.requireSsh())) return;
     targets.forEach((t) => { t.status = "Sırada"; t.statusSev = "muted"; });
@@ -1069,6 +1096,9 @@ ${install} kurulumu da seçiliyse önce kurulur, sonra bu işlem yapılır.
 
   syncOptionsUi();
   render();
+
+  // Sayfa kapanınca akış kopar ve ajan süren işi keser: güncelleme / gönderim / tek cihaz ayarı sürerken tarayıcı sorsun
+  window.addEventListener("beforeunload", (e) => { if (isBusy() || singleBusy) { e.preventDefault(); e.returnValue = ""; } });
 
   return {
     root,

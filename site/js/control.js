@@ -633,6 +633,7 @@ export function createControl(ctx) {
   let busy = false;
   let autoRefresh = false, refreshSeconds = 15, timer = null;
   let statusText = "Hazır";
+  let failText = "";                       // son komutta hata varsa, kartlar yenilendikten sonra da durum satırında kalır
   let abort = null;
   let nextId = 0;
   // Kart görünümü ("cihaz" | "hasta") ve ad maskeleme bu tarayıcıda hatırlanır (varsayılan: cihaz, adlar gizli)
@@ -1146,6 +1147,7 @@ export function createControl(ctx) {
     abort = new AbortController();
     render();
     const ok = [];
+    failText = "";
     try {
       await stream("/api/control/exec", { action, targets: list.map((d) => ({ id: d.id, ip: d.ip, needVersion: false })) }, (m) => {
         const d = dev(m.id);
@@ -1158,7 +1160,11 @@ export function createControl(ctx) {
         scheduleRender();
       }, abort.signal);
       if (action === "reboot") ok.forEach((d) => { d.rebootRequired = false; });
-      setStatus(`${doneText} · ${new Date().toLocaleTimeString("tr-TR")}`);
+      const failed = list.length - ok.length;
+      setStatus((failed === 0 ? doneText : ok.length === 0 ? `Komut başarısız: ${failed} cihazın hiçbirinde çalışmadı`
+        : `${doneText}: ${ok.length} cihaz · başarısız: ${failed} cihaz`)
+        + ` · ${new Date().toLocaleTimeString("tr-TR")}`);
+      if (failed) failText = statusText;
     } catch (e) {
       if (e.name !== "AbortError") toast(e.message, 5000);
     } finally {
@@ -1170,7 +1176,7 @@ export function createControl(ctx) {
 
   const restartSw = async (list, question) => {
     const ok = await exec("restartSw", list, question, "SerialWorker yeniden başlatıldı");
-    if (ok?.length) { await new Promise((r) => setTimeout(r, 2000)); await refresh(deviceCards()); }
+    if (ok?.length) { await new Promise((r) => setTimeout(r, 2000)); await refresh(deviceCards()); if (failText) setStatus(failText); }
   };
   const reboot = (list, question) => exec("reboot", list, question, "Yeniden başlatılıyor");
 

@@ -818,37 +818,63 @@ namespace RboxAgent.Modules.Update.Core
             }
 
             await x.Logger.LogAsync(x.Ip, "dhcpcd.conf güncellendi (per-row).", StatusKind.Success);
+            return true;
+        }
+    }
 
-            // ── dhcpcd.service restart ────────────────────────────────────────
-            if (x.Opt.RestartDhcpcd)
+    /// <summary>
+    /// v1.74 — satırdaki yeni IP'yi geçerli yapan servis yeniden başlatmaları. PerRowDhcpcdStep'ten ayrıldı ve en sona
+    /// alındı: bağlı olunan IP değişince SSH kopar, arkasında çalışacak adım kalmamalı.
+    /// Cihaz zaten yeniden başlatılacaksa çalışmaz (yeni ayar açılışta okunur, reboot komutu yarıda kalmaz).
+    /// </summary>
+    internal sealed class NetworkRestartStep : IUpdateStep
+    {
+        public bool ShouldRun(UpdateOptions o) =>
+            (!string.IsNullOrEmpty(o.Wlan0IpOverride) || !string.IsNullOrEmpty(o.Eth0IpOverride))
+            && (o.RestartDhcpcd || o.RestartWpa) && !o.ExpandFs && !o.RebootAfter;
+
+        public async Task<bool> RunAsync(StepContext x)
+        {
+            try
             {
-                var (okDhcpd, msgDhcpd) = await x.Updater.ExecuteSudoChainAsync(x.Client,
-                    new[] { "systemctl restart dhcpcd.service" }, x.Ip, x.Ct);
+                // ── dhcpcd.service restart ────────────────────────────────────────
+                if (x.Opt.RestartDhcpcd)
+                {
+                    var (okDhcpd, msgDhcpd) = await x.Updater.ExecuteSudoChainAsync(x.Client,
+                        new[] { "systemctl restart dhcpcd.service" }, x.Ip, x.Ct);
 
-                await x.Logger.LogAsync(x.Ip, okDhcpd
-                    ? "dhcpcd.service restart edildi."
-                    : $"dhcpcd.service restart hatası: {msgDhcpd}");
+                    await x.Logger.LogAsync(x.Ip, okDhcpd
+                        ? "dhcpcd.service restart edildi."
+                        : $"dhcpcd.service restart hatası: {msgDhcpd}");
 
-                // 2 saniye bekle, güncel IP adreslerini göster
-                var (_, ipOut, _) = await x.Updater.ExecuteSudoGetOutputAsync(x.Client,
-                    "sleep 2 && ip -4 addr show wlan0 2>/dev/null; ip -4 addr show eth0 2>/dev/null",
-                    x.Ip, x.Ct, 15);
+                    // 2 saniye bekle, güncel IP adreslerini göster
+                    var (_, ipOut, _) = await x.Updater.ExecuteSudoGetOutputAsync(x.Client,
+                        "sleep 2 && ip -4 addr show wlan0 2>/dev/null; ip -4 addr show eth0 2>/dev/null",
+                        x.Ip, x.Ct, 15);
 
-                if (!string.IsNullOrWhiteSpace(ipOut))
-                    await x.Logger.LogAsync(x.Ip, "Güncel IP adresleri:\n" + ipOut.Trim());
+                    if (!string.IsNullOrWhiteSpace(ipOut))
+                        await x.Logger.LogAsync(x.Ip, "Güncel IP adresleri:\n" + ipOut.Trim());
+                }
+
+                // ── wpa_supplicant.service restart ───────────────────────────────
+                if (x.Opt.RestartWpa)
+                {
+                    var (okWpa, msgWpa) = await x.Updater.ExecuteSudoChainAsync(x.Client,
+                        new[] { "systemctl restart wpa_supplicant.service" }, x.Ip, x.Ct);
+
+                    await x.Logger.LogAsync(x.Ip, okWpa
+                        ? "wpa_supplicant.service restart edildi."
+                        : $"wpa_supplicant.service restart hatası: {msgWpa}");
+                }
             }
-
-            // ── wpa_supplicant.service restart ───────────────────────────────
-            if (x.Opt.RestartWpa)
+            catch (Exception ex) when (ex is not OperationCanceledException
+                                       && x.Ip != x.Opt.Wlan0IpOverride && x.Ip != x.Opt.Eth0IpOverride)
             {
-                var (okWpa, msgWpa) = await x.Updater.ExecuteSudoChainAsync(x.Client,
-                    new[] { "systemctl restart wpa_supplicant.service" }, x.Ip, x.Ct);
-
-                await x.Logger.LogAsync(x.Ip, okWpa
-                    ? "wpa_supplicant.service restart edildi."
-                    : $"wpa_supplicant.service restart hatası: {msgWpa}");
+                // Satırdaki IP bağlı olunandan farklı: kopma beklenen sonuç, diğer adımlar zaten bitti
+                await x.Logger.LogAsync(x.Ip,
+                    "Ağ servisi yeniden başlatılırken bağlantı kesildi; IP değişmiş olabilir. Cihazı yeni IP'sinden kontrol edin.",
+                    StatusKind.Warn);
             }
-
             return true;
         }
     }
@@ -859,7 +885,8 @@ namespace RboxAgent.Modules.Update.Core
         public async Task<bool> RunAsync(StepContext x)
         {
             bool ok = await x.Updater.CopyTextFileWithSudoAsync(x.Client, "dhcpcd.txt", "/tmp/dhcpcd.conf",
-                "cp /tmp/dhcpcd.conf /etc/dhcpcd.conf && chown root:root /etc/dhcpcd.conf && chmod 644 /etc/dhcpcd.conf",
+                "[ -f /etc/dhcpcd.conf ] && cp -a /etc/dhcpcd.conf /etc/dhcpcd.conf.bak.$(date +%s) || true " +
+                "&& cp /tmp/dhcpcd.conf /etc/dhcpcd.conf && chown root:root /etc/dhcpcd.conf && chmod 644 /etc/dhcpcd.conf",
                 x.Ip, x.Ct);
             if (ok) await x.Logger.LogAsync(x.Ip, "dhcpcd.conf kopyalandı.");
             return ok;
@@ -905,12 +932,23 @@ namespace RboxAgent.Modules.Update.Core
                 x.Ip, x.Ct);
             if (!copied) return false;
 
+            // Servis pi kullanıcısıyla çalışır; doğru log klasörü "Log" servisten önce hazır olmalı
+            // ("Logs" hatalı addır, BadLogsCleanupStep onu siler).
+            var (logOk, logMsg) = await x.Updater.ExecuteSudoChainAsync(x.Client, new[]
+            {
+                "mkdir -p /var/www/consoleApps/publish/Log",
+                "chown -R pi:pi /var/www/consoleApps/publish/Log",
+                "chmod -R 775 /var/www/consoleApps/publish/Log"
+            }, x.Ip, x.Ct);
+            await x.Logger.LogAsync(x.Ip, logOk ? "Log klasörü hazır." : $"Log klasörü hazırlanamadı: {logMsg}");
+
+            // restart: servis zaten çalışıyorsa da yeni servis dosyası hemen geçerli olur
             var (ok, msg) = await x.Updater.ExecuteSudoChainAsync(x.Client, new[]
             {
-                "command -v systemctl >/dev/null 2>&1 && systemctl daemon-reexec || true",
-                "command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true",
-                "command -v systemctl >/dev/null 2>&1 && systemctl enable serialworker.service || true",
-                "command -v systemctl >/dev/null 2>&1 && systemctl start serialworker.service || true"
+                "systemctl daemon-reexec || true",
+                "systemctl daemon-reload",
+                "systemctl enable serialworker.service",
+                "systemctl restart serialworker.service"
             }, x.Ip, x.Ct);
 
             if (!ok && IsSudoBroken(msg))
@@ -919,17 +957,9 @@ namespace RboxAgent.Modules.Update.Core
                 return false;
             }
 
-            await x.Logger.LogAsync(x.Ip, ok ? "serialworker.service başlatıldı." : $"Servis başlatılamadı: {msg}");
-            if (!ok) return false;
-
-            var (logOk, _) = await x.Updater.ExecuteSudoChainAsync(x.Client, new[]
-            {
-                "mkdir -p /var/www/consoleApps/publish/Logs",
-                "chown -R pi:pi /var/www/consoleApps/publish/Logs",
-                "chmod -R 775 /var/www/consoleApps/publish/Logs"
-            }, x.Ip, x.Ct);
-            await x.Logger.LogAsync(x.Ip, logOk ? "Logs klasörü oluşturuldu." : "Logs izinleri uygulanamadı.");
-            return logOk;
+            await x.Logger.LogAsync(x.Ip, ok ? "serialworker.service yeniden başlatıldı." : $"Servis başlatılamadı: {msg}",
+                ok ? StatusKind.Success : StatusKind.Error);
+            return ok && logOk;
         }
         private static bool IsSudoBroken(string s) =>
             s.IndexOf("owned by uid", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -1213,10 +1243,15 @@ namespace RboxAgent.Modules.Update.Core
 
     internal sealed class JsonSettingsStep : IUpdateStep
     {
+        /// <summary>Şablondaki "YatakId": sayı alanı (grup 2 = sayı). Onay penceresi de şablondaki ID'yi bununla okur.</summary>
+        internal static readonly Regex YatakIdRegex = new(@"(""YatakId""\s*:\s*)(\d+)");
+
         public bool ShouldRun(UpdateOptions o) => o.JsonSettings;
         public async Task<bool> RunAsync(StepContext x)
         {
-            const string dest = "cp /tmp/JsonSettings.json /var/www/consoleApps/publish/JsonSettings.json " +
+            const string dest = "[ -f /var/www/consoleApps/publish/JsonSettings.json ] && cp -a /var/www/consoleApps/publish/JsonSettings.json " +
+                                "/var/www/consoleApps/publish/JsonSettings.json.bak.$(date +%s) || true " +
+                                "&& cp /tmp/JsonSettings.json /var/www/consoleApps/publish/JsonSettings.json " +
                                 "&& chown root:root /var/www/consoleApps/publish/JsonSettings.json " +
                                 "&& chmod 644 /var/www/consoleApps/publish/JsonSettings.json";
 
@@ -1228,8 +1263,13 @@ namespace RboxAgent.Modules.Update.Core
                     await x.Logger.LogAsync(x.Ip, "JsonSettings.txt bulunamadı. Güncelleme iptal edildi.", StatusKind.Error);
                     return false;
                 }
-                string js = Regex.Replace(File.ReadAllText(tmpl),
-                    @"(""YatakId""\s*:\s*)\d+", m => $"{m.Groups[1].Value}{x.Opt.YatakIdOverride.Value}");
+                string js = File.ReadAllText(tmpl);
+                if (!YatakIdRegex.IsMatch(js))
+                {
+                    await x.Logger.LogAsync(x.Ip, "JsonSettings.txt içinde YatakId alanı bulunamadı; dosya gönderilmedi.", StatusKind.Error);
+                    return false;
+                }
+                js = YatakIdRegex.Replace(js, m => $"{m.Groups[1].Value}{x.Opt.YatakIdOverride.Value}");
 
                 bool ok = await x.Updater.CopyTextContentWithSudoAsync(
                     x.Client, js, $"JsonSettings_{x.Ip}.txt", "/tmp/JsonSettings.json", dest, x.Ip, x.Ct);
@@ -1458,19 +1498,21 @@ namespace RboxAgent.Modules.Update.Core
         public bool ShouldRun(UpdateOptions o) => o.Dll;
         public async Task<bool> RunAsync(StepContext x)
         {
-            await x.Updater.ExecuteSudoChainAsync(x.Client, new[]
-            {
-                "systemctl disable serialworker.service || true",
-                "systemctl stop serialworker.service || true"
-            }, x.Ip, x.Ct);
+            const string Dll = "/var/www/consoleApps/publish/SerialWorkerServiceVol61.dll";
+            const string NewDll = Dll + ".new";
 
+            // v1.74: servis en son durdurulur. DLL önce çalışan servisin yanına ".new" olarak konur; dosya yoksa,
+            // bağlantı koparsa ya da iptal edilirse servis eski DLL ile çalışmaya devam eder.
             bool copyOk = await x.Updater.CopyFileWithSudoAsync(
                 x.Client, "SerialWorkerServiceVol61.dll", "/tmp/SerialWorkerServiceVol61.dll",
-                "install -m 0644 -o root -g root /tmp/SerialWorkerServiceVol61.dll /var/www/consoleApps/publish/SerialWorkerServiceVol61.dll",
+                $"install -m 0644 -o root -g root /tmp/SerialWorkerServiceVol61.dll {NewDll}",
                 x.Ip, x.Ct, unixifyBeforeUpload: false);
 
-            if (!copyOk) { x.Status.Set(x.Ip, "DLL kopyalanamadı.", StatusKind.Error); return false; }
-            await x.Logger.LogAsync(x.Ip, "DLL kopyalandı.");
+            if (!copyOk)
+            {
+                x.Status.Set(x.Ip, "DLL kopyalanamadı (çalışan servise dokunulmadı).", StatusKind.Error);
+                return false;
+            }
 
             await x.Updater.ExecuteSudoChainAsync(x.Client, new[]
             {
@@ -1487,18 +1529,21 @@ namespace RboxAgent.Modules.Update.Core
                 "sudo -u pi -H bash -lc 'touch /var/www/consoleApps/publish/__wtest && rm -f /var/www/consoleApps/publish/__wtest'"
             }, x.Ip, x.Ct);
 
-            var (enableOk, enableMsg) = await x.Updater.ExecuteSudoChainAsync(x.Client, new[]
-            {
-                "systemctl daemon-reexec || true",
-                "systemctl daemon-reload || true",
-                "systemctl enable serialworker.service",
-                "systemctl start serialworker.service"
-            }, x.Ip, x.Ct);
+            // Durdur + değiştir + başlat cihazda TEK komut: arada bağlantı kopsa da servis yeniden başlar.
+            // Başladıktan sonra iptal edilmez (CancellationToken.None). mv düşerse eski DLL yerinde kalır.
+            x.Ct.ThrowIfCancellationRequested();
+            const string swap =
+                "systemctl stop serialworker.service; " +
+                $"mv -f {NewDll} {Dll}; r=$?; " +
+                "systemctl daemon-reload; systemctl start serialworker.service; s=$?; " +
+                "systemctl enable serialworker.service; " +
+                "[ $r -eq 0 ] || echo DLL_HATA; [ $s -eq 0 ] || echo SERVIS_HATA; [ $r -eq 0 ] && [ $s -eq 0 ]";
+            var (swapOk, so, se) = await x.Updater.ExecuteSudoGetOutputAsync(x.Client, swap, x.Ip, CancellationToken.None, 120);
 
-            await x.Logger.LogAsync(x.Ip,
-                enableOk ? "DLL güncellendi, serialworker.service başlatıldı." : $"Servis başlatılamadı: {enableMsg}",
-                enableOk ? StatusKind.Success : StatusKind.Error);
-            return enableOk;
+            string result = swapOk ? "DLL güncellendi, serialworker.service başlatıldı."
+                : (so.Contains("SERVIS_HATA") ? "Servis başlatılamadı: " : "DLL değiştirilemedi, servis eski DLL ile başlatıldı: ") + se.Trim();
+            await x.Logger.LogAsync(x.Ip, result, swapOk ? StatusKind.Success : StatusKind.Error);
+            return swapOk;
         }
     }
 
@@ -2065,9 +2110,6 @@ namespace RboxAgent.Modules.Update.Core
             new WifiMonitorStep(),
             new RasyoCleanStep(),
             new NetBannerLoginStep(),
-            new DhcpcdStep(),
-            new PerRowDhcpcdStep(),      // ListView wlan0/eth0 sütunlarından per-row güncelleme
-            new WpaSupplicantStep(),
             new SerialWorkerServiceStep(),
             new CrontabStep(),
             new CronServiceStep(),       // v4.1: cron servisi enable/disable
@@ -2081,6 +2123,11 @@ namespace RboxAgent.Modules.Update.Core
             // v5.3: servis işlemleri kurulumdan sonra (kurulum + Enable aynı çalıştırmada seçilebilir)
             new UnitServiceStep("Web servisi", "rasyobox-web.service", o => o.WebService),
             new UnitServiceStep("swtui servisi", "swtui.service", o => o.SwtuiService),
+            // v1.74: ağ ayarları en sonda — ağ servisi yeniden başlayınca SSH kopabilir
+            new DhcpcdStep(),
+            new PerRowDhcpcdStep(),      // ListView wlan0/eth0 sütunlarından per-row güncelleme (yalnızca dosya)
+            new WpaSupplicantStep(),
+            new NetworkRestartStep(),
             new ExpandFsRebootStep(),
         };
 

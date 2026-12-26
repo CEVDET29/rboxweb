@@ -51,8 +51,11 @@ namespace RboxAgent
                 try
                 {
                     Directory.CreateDirectory(Folder);
-                    File.WriteAllText(SettingsFile,
+                    // Önce geçici dosya: yazarken ajan kapanırsa eski ayarlar bozulmaz
+                    string tmp = SettingsFile + ".tmp";
+                    File.WriteAllText(tmp,
                         JsonSerializer.Serialize(_settings ?? new AgentSettings(), new JsonSerializerOptions { WriteIndented = true }));
+                    File.Move(tmp, SettingsFile, overwrite: true);
                 }
                 catch { /* ayar kaydedilemezse ajan çalışmaya devam etsin */ }
             }

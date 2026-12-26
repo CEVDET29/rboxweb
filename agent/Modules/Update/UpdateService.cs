@@ -255,8 +255,12 @@ namespace RboxAgent.Modules.Update
                 bool cancelled = ct.IsCancellationRequested;
                 Runs.TryRemove(runId, out _);
                 await logger.EndRunAsync(okCount, failCount, total - okCount - failCount, cancelled);
-                reporter.Set("", cancelled ? "Güncelleme iptal edildi." : "Güncelleme tamamlandı.",
-                    cancelled ? StatusKind.Warn : StatusKind.Success);
+                // WPF 1.74.0 ile aynı: hatalı cihaz varken özet yeşil görünmez
+                string counts = $"{okCount} başarılı, {failCount} hatalı";
+                if (cancelled) reporter.Set("", $"Güncelleme iptal edildi: {counts}.", StatusKind.Warn);
+                else if (okCount + failCount < total) reporter.Set("", $"Güncelleme yarıda kaldı: {counts}.", StatusKind.Error);
+                else reporter.Set("", $"Güncelleme tamamlandı: {counts}.",
+                    failCount == 0 ? StatusKind.Success : okCount == 0 ? StatusKind.Error : StatusKind.Warn);
                 sink.Emit(new { type = "done", cancelled });
             }
         }
